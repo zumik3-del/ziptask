@@ -1,16 +1,18 @@
-import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server'
-import type { EventStore } from '@modelcontextprotocol/server'
-import { readRequestBody, createMcpHandler, isLegacyRequest } from '@modelcontextprotocol/server'
-import type { JSONRPCMessage } from '@modelcontextprotocol/server'
+import {
+  type EventStore,
+  type JSONRPCMessage,
+  WebStandardStreamableHTTPServerTransport,
+  createMcpHandler,
+  isLegacyRequest,
+  readRequestBody
+} from '@modelcontextprotocol/server'
 import type { TaskService } from './core/service'
 import { formatError } from './core/result'
-import { TASK_STATUS_VALUES } from './core/tasks'
-import type { Task, TaskPriority, TaskStatus } from './core/tasks'
+import { TASK_STATUSES, type Task, type TaskPriority, type TaskStatus } from './core/tasks'
 import type { SvcError } from './core/types'
 import { createMcpServer } from './mcp/server'
-import type { Logger } from './logger'
 import { isLoopbackHost } from './config'
-import { createLogger, normalizeError } from './logger'
+import { createLogger, normalizeError, type Logger } from './logger'
 import { VERSION } from './version'
 import { SessionRegistry, type Session } from './session-registry'
 import {
@@ -80,19 +82,19 @@ export class InMemoryEventStore implements EventStore {
   private seq = 0
   private lastEventTs = 0
 
-  private eventTimestamp(): number {
+  private _eventTimestamp(): number {
     const now = Date.now()
     this.lastEventTs = now > this.lastEventTs ? now : this.lastEventTs + 1
     return this.lastEventTs
   }
 
-  private generateEventId(streamId: string): string {
+  private _generateEventId(streamId: string): string {
     const EVENT_SEQ_PAD_WIDTH = 10
-    return `${streamId}_${this.eventTimestamp()}_${String(++this.seq).padStart(EVENT_SEQ_PAD_WIDTH, '0')}`
+    return `${streamId}_${this._eventTimestamp()}_${String(++this.seq).padStart(EVENT_SEQ_PAD_WIDTH, '0')}`
   }
 
   async storeEvent(streamId: string, message: JSONRPCMessage): Promise<string> {
-    const eventId = this.generateEventId(streamId)
+    const eventId = this._generateEventId(streamId)
     this.events.set(eventId, { streamId, message })
     while (this.events.size > MAX_EVENT_STORE_EVENTS) {
       const oldest = this.events.keys().next().value
@@ -130,7 +132,7 @@ export class InMemoryEventStore implements EventStore {
   }
 }
 
-export interface StartHttpOptions {
+export type StartHttpOptions = {
   svc: TaskService
   port: number
   host: string
@@ -196,18 +198,20 @@ const LAST_EVENT_ID_NOT_REPLAYABLE = {
   id: null
 }
 
-export function projectTask(task: Task): {
+export type ProjectedTask = {
   id: number
   title: string
   status: TaskStatus
   priority: TaskPriority
-} {
+}
+
+export function projectTask(task: Task): ProjectedTask {
   return { id: task.id, title: task.title, status: task.status, priority: task.priority }
 }
 
-// EXPERIMENTAL: provisional read-only endpoint, response shape subject to change.
-// Every /api error goes through here, so the body is always the MCP vocabulary `<CODE>: <message>`
-// and a missing resource is 404 while a refused request is 400.
+// EXPERIMENTAL: the /api handlers are provisional read-only endpoints whose response shape may
+// change. Every /api error goes through this one helper, so the body is always the MCP vocabulary
+// `<CODE>: <message>` and a missing resource is 404 while a refused request is 400.
 function apiError(
   error: SvcError,
   status: number = error.code === 'NOT_FOUND' ? 404 : 400
@@ -215,14 +219,10 @@ function apiError(
   return Response.json({ error: formatError(error) }, { status })
 }
 
-// EXPERIMENTAL: provisional read-only endpoint, response shape subject to change.
 function handleTaskList(svc: TaskService, url: URL): Response {
   const project = url.searchParams.get('project') ?? undefined
   const status = url.searchParams.get('status') ?? undefined
-  if (
-    status !== undefined &&
-    !TASK_STATUS_VALUES.includes(status as (typeof TASK_STATUS_VALUES)[number])
-  ) {
+  if (status !== undefined && !TASK_STATUSES.includes(status as TaskStatus)) {
     return apiError({ code: 'INVALID', message: 'invalid status' })
   }
   const limitRaw = url.searchParams.get('limit')
@@ -245,7 +245,6 @@ function handleTaskList(svc: TaskService, url: URL): Response {
   return Response.json({ tasks, total: result.data.total })
 }
 
-// EXPERIMENTAL: provisional read-only endpoint, response shape subject to change.
 function handleTaskView(svc: TaskService, pathname: string): Response {
   const rawId = pathname.slice('/api/task/'.length)
   const id = Number(rawId)
@@ -266,7 +265,7 @@ function handleTaskView(svc: TaskService, pathname: string): Response {
 
 export { isLoopbackHost } from './config'
 
-export function startHttp(opts: StartHttpOptions) {
+export function startHttp(opts: StartHttpOptions): ReturnType<typeof Bun.serve> {
   const {
     svc,
     port,
@@ -398,7 +397,7 @@ export function startHttp(opts: StartHttpOptions) {
     }
   })
 
-  const shutdown = () => {
+  function shutdown(): void {
     clearInterval(cleanup)
     registry.closeAll()
     server.stop(true)

@@ -5,7 +5,7 @@ import { TaskService, type TaskServiceOptions } from './core/service'
 import { createMcpServer } from './mcp/server'
 import { startHttp } from './server'
 import { CLI_USAGE, parseCliArgs, loadSettings, type CliArgs } from './config'
-import { createLogger, normalizeError } from './logger'
+import { createLogger, normalizeError, type LogFields } from './logger'
 import { VERSION } from './version'
 
 let cli: CliArgs
@@ -26,7 +26,7 @@ if (cli.version) {
   process.exit(0)
 }
 
-const settingsWarnings: Array<{ message: string; fields: Record<string, unknown> }> = []
+const settingsWarnings: Array<{ message: string; fields: LogFields }> = []
 const settings = loadSettings({
   warn: (message, fields) => settingsWarnings.push({ message, fields })
 })
@@ -58,7 +58,7 @@ try {
   }
   const svc = new TaskService(new TaskRepo(db), serviceOptions)
 
-  function startStdio() {
+  function startStdio(): void {
     serveStdio((_ctx) => createMcpServer(svc), { legacy: 'serve' })
     logger.info('ziptask started', { version: VERSION, dbPath: settings.dbPath })
   }

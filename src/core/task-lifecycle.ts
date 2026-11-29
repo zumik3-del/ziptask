@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { Task, TaskStatus, TaskPriority, CreatedTaskStatus, Clock } from './tasks'
+import { MINUTE_MS } from '../defaults'
 import {
   TERMINAL_STATUSES,
   CLAIMABLE_STATUSES,
@@ -13,15 +13,25 @@ import {
   LEASE_TTL_TOO_LARGE_MESSAGE,
   normalizePriority,
   PRIORITY_INVALID_MESSAGE,
-  codePointLength
+  codePointLength,
+  type Clock,
+  type Task,
+  type TaskPriority
 } from './tasks'
 import type {
+  ClaimTaskArgs,
+  ClaimTaskData,
+  CreateTaskArgs,
+  CreatedTask,
   LifecycleStore,
   ProjectRow,
   SvcResult,
   SvcError,
+  UpdateStatusArgs,
   UpdateStatusData,
+  UpdateTaskArgs,
   UpdateTaskData,
+  UpdateTaskField,
   UpdateTaskPatch
 } from './types'
 import { createsCycle, collapseDeps } from './deps'
@@ -39,49 +49,11 @@ import {
   epicPromotionRaceError
 } from './guards'
 import { agentError, textError } from './validation'
-import { MINUTE_MS } from '../defaults'
 import type { ProjectService } from './project-service'
 import type { ResolvedOptions } from './service'
 
-export type CreateTaskArgs = {
-  title: string
-  description?: string
-  priority?: unknown
-  assignee?: string
-  depends_on?: number[]
-  reporter?: string
-  epic?: boolean
-  epic_id?: number
-  project?: string
-}
-
-export type ClaimTaskArgs = {
-  agent: string
-  taskId?: number
-  leaseTtlMin?: number
-  project?: string
-}
-
-export type UpdateStatusArgs = {
-  id: number
-  agent: string
-  status: TaskStatus
-  version?: number
-  comment?: string
-  renew?: boolean
-  reset_attempts?: boolean
-}
-
-export type UpdateTaskArgs = {
-  id: number
-  agent: string
-  version?: number
-  title?: string
-  description?: string | null
-  priority?: unknown
-  depends_on?: number[]
-  comment?: string
-}
+const CYCLE_MESSAGE = 'dependency graph contains a cycle'
+const CONCURRENT_MODIFICATION_MESSAGE = 'concurrent modification'
 
 export class TaskLifecycleService {
   private readonly opts: ResolvedOptions
@@ -132,7 +104,7 @@ export class TaskLifecycleService {
     )
   }
 
-  createTask(args: CreateTaskArgs): SvcResult<{ id: number; status: CreatedTaskStatus }> {
+  createTask(args: CreateTaskArgs): SvcResult<CreatedTask> {
     const project = this.projects.resolve(args.project)
     if (!project.ok) return fail(project.error)
     const dependsOn = Array.isArray(args.depends_on)
@@ -149,7 +121,7 @@ export class TaskLifecycleService {
     const now = clockNowIso(this.clock)
     const epicId = args.epic_id ?? null
     const isEpic = args.epic === true
-    return this.store.transaction((): SvcResult<{ id: number; status: CreatedTaskStatus }> => {
+    return this.store.transaction((): SvcResult<CreatedTask> => {
       const created = this.store.insertTask({
         title: args.title,
         description: args.description ?? null,
@@ -165,7 +137,7 @@ export class TaskLifecycleService {
       })
       const id = created.id
       if (createsCycle((depId) => this.store.depsOf(depId), id, deps)) {
-        return fail('CYCLE', 'dependency graph contains a cycle')
+        return fail('CYCLE', CYCLE_MESSAGE)
       }
       this._audit(id, reporter, 'create', undefined, created.status)
 
@@ -189,9 +161,7 @@ export class TaskLifecycleService {
     })
   }
 
-  claimTask(
-    args: ClaimTaskArgs
-  ): SvcResult<{ id: number; leaseTtlMin: number; task: Readonly<Task> }> {
+  claimTask(args: ClaimTaskArgs): SvcResult<ClaimTaskData> {
     const agentErr = agentError(args.agent)
     if (agentErr) return fail(agentErr)
     const leaseTtlMin = args.leaseTtlMin ?? this.opts.leaseTtlMin
@@ -223,21 +193,19 @@ export class TaskLifecycleService {
 
     const now = clockNowIso(this.clock)
     const leaseUntil = this._leaseUntil(leaseTtlMin)
-    return this.store.transaction(
-      (): SvcResult<{ id: number; leaseTtlMin: number; task: Readonly<Task> }> => {
-        const changes = this.store.markClaimed(
-          claimedTask.id,
-          claimedTask.version,
-          args.agent,
-          leaseUntil,
-          now
-        )
-        const updated = this.store.getTaskRow(claimedTask.id)
-        if (changes !== 1 || !updated) return fail('CONFLICT', 'version mismatch')
-        this._audit(claimedTask.id, args.agent, 'claim', claimedTask.status, 'in_progress')
-        return ok({ id: claimedTask.id, leaseTtlMin, task: updated })
-      }
-    )
+    return this.store.transaction((): SvcResult<ClaimTaskData> => {
+      const changes = this.store.markClaimed(
+        claimedTask.id,
+        claimedTask.version,
+        args.agent,
+        leaseUntil,
+        now
+      )
+      const updated = this.store.getTaskRow(claimedTask.id)
+      if (changes !== 1 || !updated) return fail('CONFLICT', 'version mismatch')
+      this._audit(claimedTask.id, args.agent, 'claim', claimedTask.status, 'in_progress')
+      return ok({ id: claimedTask.id, leaseTtlMin, task: updated })
+    })
   }
 
   updateStatus(args: UpdateStatusArgs): SvcResult<UpdateStatusData> {
@@ -281,7 +249,7 @@ export class TaskLifecycleService {
     const guard = updateTaskGuard({ ...args, depends_on: dependsOn }, task, this.store)
     if (guard) return fail(guard)
 
-    const changed: ('title' | 'description' | 'priority' | 'depends_on')[] = []
+    const changed: UpdateTaskField[] = []
     const patch: UpdateTaskPatch = {}
     let newPriority: TaskPriority | undefined
     if (args.title !== undefined && args.title !== task.title) {
@@ -318,7 +286,7 @@ export class TaskLifecycleService {
     return this.store.transaction((): SvcResult<UpdateTaskData> => {
       if (changed.includes('depends_on') && dependsOn !== undefined) {
         if (createsCycle((depId) => this.store.depsOf(depId), args.id, dependsOn)) {
-          return fail('CYCLE', 'dependency graph contains a cycle')
+          return fail('CYCLE', CYCLE_MESSAGE)
         }
       }
       const expectedVersion = args.version ?? task.version
@@ -328,10 +296,10 @@ export class TaskLifecycleService {
         if (!updated || editableWindowError(updated)) {
           return fail('CONFLICT', `task #${args.id} changed state during the update`)
         }
-        return fail('CONFLICT', 'concurrent modification')
+        return fail('CONFLICT', CONCURRENT_MODIFICATION_MESSAGE)
       }
       const updated = this.store.getTaskRow(args.id)
-      if (!updated) return fail('CONFLICT', 'concurrent modification')
+      if (!updated) return fail('CONFLICT', CONCURRENT_MODIFICATION_MESSAGE)
       for (const field of changed) {
         if (field === 'title') {
           this._audit(args.id, args.agent, 'update_task:title', task.title, args.title)
@@ -386,9 +354,9 @@ export class TaskLifecycleService {
     return this.store.transaction((): SvcResult<UpdateStatusData> => {
       const expectedVersion = args.version ?? task.version
       const changes = this.store.transitionStatus(args.id, expectedVersion, write, now)
-      if (changes !== 1) return fail('CONFLICT', 'concurrent modification')
+      if (changes !== 1) return fail('CONFLICT', CONCURRENT_MODIFICATION_MESSAGE)
       const updated = this.store.getTaskRow(args.id)
-      if (!updated) return fail('CONFLICT', 'concurrent modification')
+      if (!updated) return fail('CONFLICT', CONCURRENT_MODIFICATION_MESSAGE)
       if (renewal) {
         this._audit(
           args.id,

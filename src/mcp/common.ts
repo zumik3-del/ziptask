@@ -2,7 +2,6 @@ import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server'
 import { z } from 'zod/v4'
 import type { Task } from '../core/tasks'
 import type { TaskService } from '../core/service'
-
 import type { SvcResult, SvcError } from '../core/types'
 import { foldResult, formatError } from '../core/result'
 
@@ -31,7 +30,7 @@ export function toToolResult<T>(r: SvcResult<T>): ToolResult {
   return foldResult(r, jsonResult, errorTool)
 }
 
-export function truncateChars(value: string, maxChars: number | undefined): string {
+export function truncateChars(value: string, maxChars?: number): string {
   if (maxChars === undefined || maxChars <= 0 || value.length <= maxChars) return value
   const points = Array.from(value)
   if (points.length <= maxChars) return value
@@ -59,7 +58,7 @@ export const PROJECT_ARG = z
   .optional()
   .describe('project slug; required on every enumerating call (no default, no all-projects mode)')
 
-export const TaskId = z.number().int().positive()
+export const TASK_ID = z.number().int().positive()
 
 export function rejectUnknownArgs(tool: string, shape: object, args: object): ToolResult | null {
   const accepted = Object.keys(shape).sort()

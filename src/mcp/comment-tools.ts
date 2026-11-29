@@ -9,6 +9,7 @@ import {
   MAX_CONTENT_LENGTH,
   MAX_SAFE_TIMESTAMP_MS
 } from '../core/tasks'
+import { foldResult } from '../core/result'
 import {
   type ToolResult,
   toToolResult,
@@ -17,14 +18,13 @@ import {
   textResult,
   truncateChars,
   errorTool,
-  TaskId,
+  TASK_ID,
   MUTATING_ANNOTATIONS,
   REAPED_READ_ANNOTATIONS
 } from './common'
-import { foldResult } from '../core/result'
 
 const ADD_COMMENT_SHAPE = {
-  id: TaskId,
+  id: TASK_ID,
   agent: z
     .string()
     .max(MAX_AGENT_LENGTH, 'INVALID: agent too long')
@@ -49,7 +49,7 @@ const ADD_COMMENT_SHAPE = {
 }
 
 const GET_TIMELINE_SHAPE = {
-  id: TaskId,
+  id: TASK_ID,
   limit: z.number().int().positive().max(MAX_RESULT_LIMIT).optional(),
   since: z
     .number()
@@ -71,13 +71,7 @@ const GET_TIMELINE_SHAPE = {
 
 export function handleAddComment(
   svc: TaskService,
-  args: {
-    id: number
-    agent: string
-    content?: string
-    text?: string
-    comment?: string
-  }
+  args: z.infer<z.ZodObject<typeof ADD_COMMENT_SHAPE>>
 ): ToolResult {
   const unknown = rejectUnknownArgs('add_comment', ADD_COMMENT_SHAPE, args)
   if (unknown) return unknown
@@ -87,7 +81,7 @@ export function handleAddComment(
 
 export function handleGetTimeline(
   svc: TaskService,
-  args: { id: number; limit?: number; since?: number; max_text_chars?: number }
+  args: z.infer<z.ZodObject<typeof GET_TIMELINE_SHAPE>>
 ): ToolResult {
   const unknown = rejectUnknownArgs('get_timeline', GET_TIMELINE_SHAPE, args)
   if (unknown) return unknown
@@ -106,7 +100,7 @@ export function handleGetTimeline(
   )
 }
 
-export function registerCommentTools(server: McpServer, svc: TaskService) {
+export function registerCommentTools(server: McpServer, svc: TaskService): void {
   registerTool(server, svc, {
     name: 'add_comment',
     annotations: MUTATING_ANNOTATIONS,

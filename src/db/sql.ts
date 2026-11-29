@@ -1,6 +1,6 @@
 import { TERMINAL_STATUSES, EDITABLE_STATUSES, CLAIMABLE_STATUSES } from '../core/tasks'
 
-export const PRIORITY_ORDER_SQL = `priority`
+export const PRIORITY_ORDER_SQL = 'priority'
 
 export const TERMINAL_STATUSES_SQL = `(${TERMINAL_STATUSES.map((status) => `'${status}'`).join(', ')})`
 

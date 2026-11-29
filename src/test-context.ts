@@ -1,16 +1,13 @@
 import type { Database } from 'bun:sqlite'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { nowIso } from './core/tasks'
-import type { TaskPriority } from './core/tasks'
-import { openDatabase } from './db/db'
+import { nowIso, type TaskPriority } from './core/tasks'
 import type { ProjectRow, ProjectStore, Store, SvcResult } from './core/types'
+import { openDatabase } from './db/db'
 import { TaskRepo } from './db/repo'
 import { TaskService } from './core/service'
-import { createLogger } from './logger'
-import type { Logger } from './logger'
-import { startHttp } from './server'
-import type { StartHttpOptions } from './server'
+import { createLogger, type Logger } from './logger'
+import { startHttp, type StartHttpOptions } from './server'
 import { handleClaimTask, handleGetTask, handleUpdateStatus } from './mcp/task-tools'
 
 export type CreateTaskRowOpts = {
@@ -124,7 +121,7 @@ export function createTestDb(): Database {
   return db
 }
 
-export function closeTestDb(db: Database) {
+export function closeTestDb(db: Database): void {
   const path = (db as any).__path as string | undefined
   db.close()
   if (path !== undefined) removeTempDb(path)

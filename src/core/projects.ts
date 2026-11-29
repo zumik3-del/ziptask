@@ -1,5 +1,13 @@
 import { basename, isAbsolute, resolve } from 'node:path'
-import type { ProjectRow, ProjectStore, SvcError, SvcResult } from './types'
+import type {
+  CreateProjectArgs,
+  ProjectRow,
+  ProjectStore,
+  SvcError,
+  SvcResult,
+  UpdateProjectArgs,
+  UpdateProjectPatch
+} from './types'
 import { fail, ok } from './result'
 import { requiredError } from './validation'
 import { nowIso } from './tasks'
@@ -48,7 +56,7 @@ function requireProject(store: ProjectStore, slug: string): SvcResult<ProjectRow
 
 export function createProject(
   store: ProjectStore,
-  args: { slug?: string; folder_path?: string }
+  args: CreateProjectArgs
 ): SvcResult<{ slug: string }> {
   const folderPath = args.folder_path ?? ''
   const folderErr = requiredError(folderPath, 'folder_path')
@@ -69,18 +77,14 @@ export function createProject(
 
 export function updateProject(
   store: ProjectStore,
-  args: {
-    project: string
-    folder_path?: string
-    archived?: boolean
-  }
+  args: UpdateProjectArgs
 ): SvcResult<{ slug: string }> {
   const found = requireProject(store, args.project)
   if (!found.ok) return fail(found.error)
   if (args.folder_path === undefined && args.archived === undefined) {
     return fail('INVALID', 'nothing to update')
   }
-  const patch: { folderPath?: string; archived?: boolean } = {}
+  const patch: UpdateProjectPatch = {}
   if (args.folder_path !== undefined) {
     const folderErr = requiredError(args.folder_path, 'folder_path')
     if (folderErr) return fail(folderErr)

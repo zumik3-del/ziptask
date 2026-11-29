@@ -18,10 +18,11 @@ import {
   DEFAULT_QUEUE_LIMIT,
   DEFAULT_LOG_LEVEL,
   DEFAULT_AUDIT_LOG,
-  LEVELS
+  LOG_LEVELS
 } from './defaults'
 import { normalizePriority, MAX_LEASE_TTL_MIN } from './core/tasks'
 import { PRIORITY_INPUT } from './priority-input'
+import type { LogFields } from './logger'
 
 export const DEFAULTS = Object.freeze({
   dbPath: DEFAULT_DB_PATH,
@@ -43,7 +44,9 @@ export const DEFAULTS = Object.freeze({
   auditLog: DEFAULT_AUDIT_LOG
 } as const)
 
-const partialGroup = <T extends z.ZodRawShape>(shape: T) => z.object(shape).partial()
+function partialGroup<T extends z.ZodRawShape>(shape: T): z.ZodObject<z.ZodRawShape> {
+  return z.object(shape).partial()
+}
 
 const LEAF = {
   dbPath: z.string(),
@@ -80,7 +83,7 @@ const boundaries = {
 const SettingsSchema = z
   .object({
     ...boundaries,
-    logging: partialGroup({ level: z.enum(LEVELS) }),
+    logging: partialGroup({ level: z.enum(LOG_LEVELS) }),
     auditLog
   })
   .partial()
@@ -100,7 +103,7 @@ export type Settings = z.infer<typeof CompleteSettingsSchema>
 
 export type EnvType = 'string' | 'int' | 'bool'
 
-export interface EnvMapping {
+export type EnvMapping = {
   env: string
   path: string
   type: EnvType
@@ -152,7 +155,7 @@ const STDIO_FLAG = '--stdio'
 const VERSION_FLAG = '--version'
 const HELP_FLAG = '--help'
 
-export interface CliArgs {
+export type CliArgs = {
   stdio: boolean
   version: boolean
   help: boolean
@@ -210,6 +213,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
+// Prototype-pollution guard: a settings/env path may never reach the object prototype.
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 function isDangerousKey(key: string): boolean {
@@ -231,7 +235,6 @@ export function isLoopbackHost(host: string): boolean {
 export function setNested(obj: Record<string, unknown>, path: string, value: unknown): void {
   const keys = path.split('.')
   if (keys.length === 0 || keys.some((k) => k.length === 0) || keys.some(isDangerousKey)) {
-    // Block dangerous property names and invalid segments to prevent prototype pollution.
     return
   }
   let current: Record<string, unknown> = obj
@@ -276,7 +279,7 @@ export function loadSettings(opts?: {
   path?: string
   env?: NodeJS.ProcessEnv
   argv?: string[]
-  warn?: (message: string, fields: Record<string, unknown>) => void
+  warn?: (message: string, fields: LogFields) => void
 }): Settings {
   const env = opts?.env ?? process.env
   const argv = opts?.argv ?? process.argv
@@ -302,11 +305,11 @@ export function loadSettings(opts?: {
         throw new Error(`Invalid settings.json: ${result.error.message}`)
       }
       fileOverrides = result.data as Partial<Settings>
-    } catch (e) {
-      if (e instanceof SyntaxError) {
-        throw new Error(`Invalid JSON in settings file ${settingsPath}: ${e.message}`)
+    } catch (err) {
+      if (err instanceof SyntaxError) {
+        throw new Error(`Invalid JSON in settings file ${settingsPath}: ${err.message}`)
       }
-      throw e
+      throw err
     }
   }
 

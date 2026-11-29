@@ -12,13 +12,13 @@ const RETAIN_COUNT = parseInt(
 )
 
 // sqlite3 dot-command destination; never derived from user-controlled paths.
-const TEMP_BACKUP_NAME = '.ziptask-backup.tmp.db'
+export const TEMP_BACKUP_NAME = '.ziptask-backup.tmp.db'
 
-function log(msg: string) {
+function log(msg: string): void {
   console.log(`[${new Date().toISOString()}] ${msg}`)
 }
 
-function validatePath(p: string, label: string): string {
+export function validatePath(p: string, label: string): string {
   if (typeof p !== 'string' || p.length === 0) {
     throw new Error(`${label} must be a non-empty string`)
   }
@@ -34,7 +34,7 @@ function validatePath(p: string, label: string): string {
   return resolve(p)
 }
 
-function validateBackupLocation(backupPath: string, backupDir: string): void {
+export function validateBackupLocation(backupPath: string, backupDir: string): void {
   const resolvedDir = resolve(backupDir)
   const resolvedPath = resolve(backupPath)
   if (resolvedPath === resolvedDir) {
@@ -45,7 +45,7 @@ function validateBackupLocation(backupPath: string, backupDir: string): void {
   }
 }
 
-function doBackup(): void {
+export function doBackup(): void {
   const ts = new Date().toISOString().replace(/[:.]/g, '-')
   const backupPath = join(BACKUP_DIR, `${BACKUP_PREFIX}-${ts}.db`)
   const tarName = `${BACKUP_PREFIX}-${ts}.db.tar.gz`
@@ -59,8 +59,8 @@ function doBackup(): void {
         `RETAIN_COUNT must be a non-negative number, got: ${process.env.ZIPTASK_BACKUP_RETAIN ?? DEFAULT_BACKUP_RETAIN}`
       )
     }
-  } catch (e) {
-    log(`invalid configuration: ${e instanceof Error ? e.message : String(e)}`)
+  } catch (err) {
+    log(`invalid configuration: ${err instanceof Error ? err.message : String(err)}`)
     process.exit(1)
   }
 
@@ -92,15 +92,15 @@ function doBackup(): void {
       log(`sqlite3 .backup failed: ${err}`)
       process.exit(1)
     }
-  } catch (e) {
-    log(`sqlite3 .backup failed: ${e}`)
+  } catch (err) {
+    log(`sqlite3 .backup failed: ${err}`)
     process.exit(1)
   }
 
   try {
     renameSync(tempBackupPath, backupPath)
-  } catch (e) {
-    log(`failed to finalize backup file: ${e}`)
+  } catch (err) {
+    log(`failed to finalize backup file: ${err}`)
     process.exit(1)
   }
 
@@ -140,5 +140,3 @@ function doBackup(): void {
 if (import.meta.main) {
   doBackup()
 }
-
-export { doBackup, validatePath, validateBackupLocation, TEMP_BACKUP_NAME }

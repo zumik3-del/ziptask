@@ -1,14 +1,14 @@
 import type { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server'
 import type { Logger } from './logger'
 
-export interface Session {
+export type Session = {
   transport: WebStandardStreamableHTTPServerTransport
   lastAccess: number
   agent: string
   replayWindow: { knowsEvent(id: string): boolean }
 }
 
-export interface SessionRegistryOptions {
+export type SessionRegistryOptions = {
   logger: Logger
   maxSessions: number
   sessionTtlMs: number
@@ -49,27 +49,27 @@ export class SessionRegistry {
 
   close(id: string): void {
     const session = this.sessions.get(id)
-    this.logClose(id, session?.agent ?? 'unknown')
+    this._logClose(id, session?.agent ?? 'unknown')
     this.sessions.delete(id)
   }
 
   sweep(now: number = Date.now()): void {
     for (const [id, session] of this.sessions) {
-      if (now - session.lastAccess > this.sessionTtlMs) this.evict(id, session)
+      if (now - session.lastAccess > this.sessionTtlMs) this._evict(id, session)
     }
   }
 
   closeAll(): void {
-    for (const [id, session] of [...this.sessions]) this.evict(id, session)
+    for (const [id, session] of [...this.sessions]) this._evict(id, session)
   }
 
-  private evict(id: string, session: Session): void {
-    this.logClose(id, session.agent)
+  private _evict(id: string, session: Session): void {
+    this._logClose(id, session.agent)
     session.transport.close().catch(() => {})
     this.sessions.delete(id)
   }
 
-  private logClose(id: string, agent: string): void {
+  private _logClose(id: string, agent: string): void {
     this.logger.child({ session: id, agent }).info('session close')
   }
 }

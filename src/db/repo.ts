@@ -1,26 +1,31 @@
 import type { Database, SQLQueryBindings } from 'bun:sqlite'
-import type {
-  Task,
-  TaskStatus,
-  CreatedTaskStatus,
-  CommentType,
-  Clock,
-  StatusWrite
+import {
+  STATUS,
+  asClock,
+  clampCursor,
+  clampLimit,
+  clockNowIso,
+  type Clock,
+  type CommentType,
+  type StatusWrite,
+  type Task,
+  type TaskStatus
 } from '../core/tasks'
-import { asClock, clampCursor, clampLimit, clockNowIso, STATUS } from '../core/tasks'
 import type {
-  AuditStore,
-  ChildStatusCounts,
   CommentRow,
-  CommentStore,
+  ChildStatusCounts,
+  CreatedTask,
+  ExpiredLease,
+  InsertProjectInput,
   InsertTaskInput,
-  LeaseStore,
   ListTasksFilters,
   ProjectListItem,
   ProjectRow,
-  ProjectStore,
   SvcResult,
-  TaskStore,
+  Store,
+  TaskRowsPage,
+  TimelineRow,
+  UpdateProjectPatch,
   UpdateTaskPatch
 } from '../core/types'
 import {
@@ -30,9 +35,6 @@ import {
   EDITABLE_STATUSES_SQL,
   CLAIMABLE_STATUSES_SQL
 } from './sql'
-
-// Status values here are SQL text built from the core constants, never a policy (ADR 0003,
-// exception 1); every column value a status write stores is computed in core and applied verbatim.
 
 const BATCH_CHUNK_SIZE = 500
 
@@ -44,6 +46,8 @@ function bindParams(params: SqlParam[]): SQLQueryBindings[] {
 
 type TaskRow = Omit<Task, 'is_epic'> & { is_epic: number; project_id: number | null }
 
+type RowWithTotal = TaskRow & { __total: number }
+
 // A body that returns `ok:false` must not commit, so it is thrown out of the bun:sqlite transaction
 // (which rolls back) and turned back into the SvcResult the caller asked for. Module-private: no
 // caller can throw it deliberately.
@@ -53,10 +57,13 @@ class Rollback<T> {
 
 function toTask(row: TaskRow): Task {
   const { project_id: _internal, ...rest } = row
-  return { ...rest, project: rest.project, is_epic: rest.is_epic !== 0 }
+  return { ...rest, is_epic: rest.is_epic !== 0 }
 }
 
-export class TaskRepo implements TaskStore, ProjectStore, CommentStore, AuditStore, LeaseStore {
+// Status values in this module are SQL text built from the core constants, never a policy (ADR
+// 0003, exception 1); every column value a status write stores is computed in core and applied
+// verbatim.
+export class TaskRepo implements Store {
   private readonly db: Database
   private readonly clock: Clock | null
 
@@ -65,7 +72,7 @@ export class TaskRepo implements TaskStore, ProjectStore, CommentStore, AuditSto
     this.clock = asClock(clock)
   }
 
-  private inClause(count: number): string {
+  private _inClause(count: number): string {
     return `IN (${Array.from({ length: count }, () => '?').join(',')})`
   }
 
@@ -81,9 +88,9 @@ export class TaskRepo implements TaskStore, ProjectStore, CommentStore, AuditSto
           return outcome
         })
         .immediate()
-    } catch (error) {
-      if (error instanceof Rollback) return error.result as SvcResult<T>
-      throw error
+    } catch (err) {
+      if (err instanceof Rollback) return err.result as SvcResult<T>
+      throw err
     }
   }
 
@@ -92,7 +99,7 @@ export class TaskRepo implements TaskStore, ProjectStore, CommentStore, AuditSto
     return row ? toTask(row) : null
   }
 
-  insertTask(task: InsertTaskInput): { id: number; status: CreatedTaskStatus } {
+  insertTask(task: InsertTaskInput): CreatedTask {
     const epicId = task.epicId ?? null
     const isEpic = task.isEpic === true
     const epicFlag = isEpic ? 1 : 0
@@ -122,18 +129,18 @@ export class TaskRepo implements TaskStore, ProjectStore, CommentStore, AuditSto
     this.db.run('DELETE FROM tasks WHERE id = ?', [id])
   }
 
-  listTasks(filters: ListTasksFilters): { rows: Task[]; total: number } {
+  listTasks(filters: ListTasksFilters): TaskRowsPage {
     const conditions: string[] = []
-    const params: (string | number | null)[] = []
+    const params: SqlParam[] = []
     if (filters.projectId !== undefined) {
       conditions.push('t.project_id = ?')
       params.push(filters.projectId)
     }
-    if (filters.assignee) {
+    if (filters.assignee !== undefined) {
       conditions.push('t.assignee = ?')
       params.push(filters.assignee)
     }
-    if (filters.status) {
+    if (filters.status !== undefined) {
       conditions.push('t.status = ?')
       params.push(filters.status)
     }
@@ -151,7 +158,6 @@ export class TaskRepo implements TaskStore, ProjectStore, CommentStore, AuditSto
     }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
     const limit = clampLimit(filters.limit, 0)
-    type RowWithTotal = TaskRow & { __total: number }
     const rows = this.db
       .query(
         `SELECT *, COUNT(*) OVER() AS __total FROM (${TASK_SELECT} ${where}) ORDER BY created_at DESC, id DESC LIMIT ?`
@@ -187,7 +193,7 @@ export class TaskRepo implements TaskStore, ProjectStore, CommentStore, AuditSto
   statusesOf(ids: number[]): Map<number, TaskStatus> {
     if (ids.length === 0) return new Map()
     const rows = this.db
-      .query(`SELECT id, status FROM tasks WHERE id ${this.inClause(ids.length)}`)
+      .query(`SELECT id, status FROM tasks WHERE id ${this._inClause(ids.length)}`)
       .all(...bindParams(ids)) as Array<{ id: number; status: TaskStatus }>
     const map = new Map<number, TaskStatus>()
     for (const row of rows) map.set(row.id, row.status)
@@ -200,7 +206,7 @@ export class TaskRepo implements TaskStore, ProjectStore, CommentStore, AuditSto
     for (let i = 0; i < ids.length; i += BATCH_CHUNK_SIZE) {
       const chunk = ids.slice(i, i + BATCH_CHUNK_SIZE)
       const rows = this.db
-        .query(`${TASK_SELECT} WHERE t.id ${this.inClause(chunk.length)}`)
+        .query(`${TASK_SELECT} WHERE t.id ${this._inClause(chunk.length)}`)
         .all(...bindParams(chunk)) as TaskRow[]
       for (const row of rows) map.set(row.id, toTask(row))
     }
@@ -292,15 +298,14 @@ export class TaskRepo implements TaskStore, ProjectStore, CommentStore, AuditSto
     return Number(result.changes)
   }
 
-  expiredLeases(nowIso: string): Array<Pick<Task, 'id' | 'version' | 'attempts' | 'max_attempts'>> {
-    // INDEXED BY only matches when the partial index's predicate is in the statement text: a bind
-    // parameter there fails with "no query solution", so the status is interpolated from STATUS at
-    // build time - and changing that constant means changing the migration's predicate too.
+  expiredLeases(nowIso: string): ExpiredLease[] {
+    // Same literal-status rule as queuedCandidates: the partial index needs its predicate in the
+    // statement text.
     return this.db
       .query(
         `SELECT id, version, attempts, max_attempts FROM tasks INDEXED BY idx_tasks_lease_expires_at WHERE status = '${STATUS.in_progress}' AND is_epic = 0 AND lease_expires_at IS NOT NULL AND lease_expires_at < ?`
       )
-      .all(nowIso) as Array<{ id: number; version: number; attempts: number; max_attempts: number }>
+      .all(nowIso) as ExpiredLease[]
   }
 
   reapTransition(
@@ -355,11 +360,7 @@ export class TaskRepo implements TaskStore, ProjectStore, CommentStore, AuditSto
     )
   }
 
-  timelineEntries(
-    taskId: number,
-    limit: number,
-    sinceIso?: string
-  ): Array<{ type: string; agent: string; text: string; created_at: string }> {
+  timelineEntries(taskId: number, limit: number, sinceIso?: string): TimelineRow[] {
     const n = clampLimit(limit, 0)
     const since = sinceIso === undefined ? '' : ' AND created_at >= ?'
     const order = sinceIso === undefined ? 'DESC' : 'ASC'
@@ -372,14 +373,9 @@ export class TaskRepo implements TaskStore, ProjectStore, CommentStore, AuditSto
       ORDER BY created_at ${order}, type ${order}, rid ${order}
       LIMIT ?
     ) ORDER BY created_at ASC, type ASC, rid ASC`
-    const params: Array<string | number> =
+    const params: SqlParam[] =
       sinceIso === undefined ? [taskId, taskId, n] : [taskId, sinceIso, taskId, sinceIso, n]
-    return this.db.query(sql).all(...params) as Array<{
-      type: string
-      agent: string
-      text: string
-      created_at: string
-    }>
+    return this.db.query(sql).all(...params) as TimelineRow[]
   }
 
   commentsOf(taskId: number): CommentRow[] {
@@ -422,7 +418,7 @@ export class TaskRepo implements TaskStore, ProjectStore, CommentStore, AuditSto
     return Number(result.changes)
   }
 
-  insertProject(project: { slug: string; folderPath: string; now: string }): number {
+  insertProject(project: InsertProjectInput): number {
     const result = this.db.run(
       'INSERT INTO projects (slug, folder_path, created_at, updated_at) VALUES (?, ?, ?, ?)',
       [project.slug, project.folderPath, project.now, project.now]
@@ -454,11 +450,7 @@ export class TaskRepo implements TaskStore, ProjectStore, CommentStore, AuditSto
       .all() as ProjectListItem[]
   }
 
-  updateProject(
-    id: number,
-    patch: { folderPath?: string; archived?: boolean },
-    now: string
-  ): number {
+  updateProject(id: number, patch: UpdateProjectPatch, now: string): number {
     const assignments = ['updated_at = ?']
     const params: SqlParam[] = [now]
     if (patch.folderPath !== undefined) {

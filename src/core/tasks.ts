@@ -1,4 +1,4 @@
-export const TASK_STATUS_VALUES = Object.freeze([
+export const TASK_STATUSES = Object.freeze([
   'queued',
   'in_progress',
   'review',
@@ -9,7 +9,7 @@ export const TASK_STATUS_VALUES = Object.freeze([
   'open'
 ] as const)
 
-export type TaskStatus = (typeof TASK_STATUS_VALUES)[number]
+export type TaskStatus = (typeof TASK_STATUSES)[number]
 
 export const TASK_PRIORITIES = Object.freeze(['p0', 'p1', 'p2', 'p3'] as const)
 
@@ -42,7 +42,7 @@ export function isTaskPriorityInput(value: unknown): value is TaskPriorityInput 
 
 export type CreatedTaskStatus = 'queued' | 'open'
 
-export interface Task {
+export type Task = {
   id: number
   title: string
   description: string | null
@@ -66,16 +66,14 @@ export interface Task {
 export const STATUS_CODES = Object.freeze(
   Object.fromEntries([
     ['not_found', 0],
-    ...TASK_STATUS_VALUES.map((status, index) => [status, index + 1])
+    ...TASK_STATUSES.map((status, index) => [status, index + 1])
   ])
 ) as Record<TaskStatus | 'not_found', number>
-
-export const TASK_STATUSES = TASK_STATUS_VALUES
 
 // Named statuses for the write paths: a store spells `STATUS.queued` instead of the literal, so the
 // vocabulary stays in this module and a typo is a compile error.
 export const STATUS = Object.freeze(
-  Object.fromEntries(TASK_STATUS_VALUES.map((status) => [status, status] as const))
+  Object.fromEntries(TASK_STATUSES.map((status) => [status, status] as const))
 ) as { readonly [K in TaskStatus]: K } satisfies Record<TaskStatus, TaskStatus>
 
 export const EDITABLE_STATUSES: readonly TaskStatus[] = Object.freeze([STATUS.queued, STATUS.open])
@@ -113,13 +111,14 @@ const VALID_TRANSITIONS: Record<TaskStatus, TaskStatus[]> = Object.freeze({
 // gives it one outgoing edge (the administrative withdrawal), and deriving the set from "no
 // outgoing edge" would silently drop `failed` and change every behaviour that reads this list.
 export const TERMINAL_STATUSES: readonly TaskStatus[] = Object.freeze([
-  'done',
-  'failed',
-  'canceled'
+  STATUS.done,
+  STATUS.failed,
+  STATUS.canceled
 ])
 
-// The statuses a lease can be taken from: `claim_task` and a non-renewal `update_status` both accept
-// a `queued` task and a manually parked `blocked` one, and both re-check `depends_on` on entry.
+// The statuses a lease can be taken from: `claim_task` and a non-renewal `update_status` both
+// accept a `queued` task and a manually parked `blocked` one, and both re-check `depends_on` on
+// entry.
 export const CLAIMABLE_STATUSES: readonly TaskStatus[] = Object.freeze([
   STATUS.queued,
   STATUS.blocked
@@ -218,14 +217,14 @@ export function resetMonotonicClock(): void {
 //   - { clock: <any of the above> } → unwrapped and normalized
 // Anything else → null (the caller falls back to the process-wide source).
 export function asClock(input: unknown): Clock | null {
-  if (input == null) return null
+  if (input === null || input === undefined) return null
   if (typeof input === 'function') {
     const fn = input as () => number
     return { nowMs: fn, nowIso: () => new Date(fn()).toISOString() }
   }
   if (typeof input !== 'object') return null
   const o = input as Record<string, unknown>
-  if (typeof o.clock !== 'undefined') return asClock(o.clock)
+  if (o.clock !== undefined) return asClock(o.clock)
   if (typeof o.nowIso === 'function') {
     const nowIsoFn = (o.nowIso as () => string).bind(o)
     const nowMsFn =
