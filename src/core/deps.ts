@@ -1,5 +1,4 @@
-import type { TaskStatus } from './tasks'
-import { TERMINAL_STATUSES } from './tasks'
+import { TERMINAL_STATUSES, type TaskStatus } from './tasks'
 
 export function parseDeps(raw: string): number[] {
   let parsed: unknown

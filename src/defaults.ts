@@ -23,7 +23,6 @@ export const DEFAULT_QUEUE_LIMIT = 100
 export const LOG_LEVELS = Object.freeze(['off', 'error', 'warn', 'info', 'debug'] as const)
 export type LogLevel = (typeof LOG_LEVELS)[number]
 export const DEFAULT_LOG_LEVEL: LogLevel = 'info'
-export const LEVELS: readonly LogLevel[] = LOG_LEVELS
 export const DEFAULT_AUDIT_LOG = true
 export const SQLITE_BUSY_TIMEOUT_MS = 5000
 export const CANDIDATES_PAGE_SIZE = 100

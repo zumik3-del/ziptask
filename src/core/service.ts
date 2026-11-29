@@ -1,17 +1,3 @@
-import type { Task, TaskPriority, CreatedTaskStatus, Clock } from './tasks'
-import { MAX_LEASE_TTL_MIN, asClock } from './tasks'
-import type {
-  CommentRow,
-  TaskBatch,
-  TaskListPage,
-  TaskServiceStore,
-  TaskView,
-  TimelineRow,
-  SvcResult,
-  UpdateStatusData,
-  UpdateTaskData
-} from './types'
-import { LeaseReaper } from './reaper'
 import {
   DEFAULT_LEASE_TTL_MIN,
   DEFAULT_MAX_ATTEMPTS,
@@ -24,17 +10,30 @@ import {
   DEFAULT_TIMELINE_LIMIT,
   DEFAULT_QUEUE_LIMIT
 } from '../defaults'
-
+import { MAX_LEASE_TTL_MIN, asClock, type Clock, type Task, type TaskPriority } from './tasks'
+import type {
+  AddCommentArgs,
+  AddCommentData,
+  ClaimTaskArgs,
+  ClaimTaskData,
+  CommentRow,
+  CreateTaskArgs,
+  CreatedTask,
+  TaskBatch,
+  TaskListPage,
+  TaskServiceStore,
+  TaskView,
+  TimelineRow,
+  SvcResult,
+  UpdateStatusArgs,
+  UpdateStatusData,
+  UpdateTaskArgs,
+  UpdateTaskData
+} from './types'
+import { LeaseReaper } from './reaper'
 import { ProjectService } from './project-service'
 import { TaskLifecycleService } from './task-lifecycle'
-import { TaskQueryService } from './task-query'
-import type {
-  CreateTaskArgs,
-  ClaimTaskArgs,
-  UpdateStatusArgs,
-  UpdateTaskArgs
-} from './task-lifecycle'
-import type { ListTasksArgs, ListQueueArgs } from './task-query'
+import { TaskQueryService, type ListQueueArgs, type ListTasksArgs } from './task-query'
 
 export type TaskServiceOptions = {
   leaseTtlMin?: number
@@ -93,7 +92,7 @@ export class TaskService {
     this.query = new TaskQueryService(store, resolved, this.projects, reaper)
   }
 
-  createTask(args: CreateTaskArgs): SvcResult<{ id: number; status: CreatedTaskStatus }> {
+  createTask(args: CreateTaskArgs): SvcResult<CreatedTask> {
     return this.lifecycle.createTask(args)
   }
 
@@ -109,9 +108,7 @@ export class TaskService {
     return this.query.getTasksByIds(ids)
   }
 
-  claimTask(
-    args: ClaimTaskArgs
-  ): SvcResult<{ id: number; leaseTtlMin: number; task: Readonly<Task> }> {
+  claimTask(args: ClaimTaskArgs): SvcResult<ClaimTaskData> {
     return this.lifecycle.claimTask(args)
   }
 
@@ -127,11 +124,7 @@ export class TaskService {
     return this.query.listQueue(args)
   }
 
-  addComment(args: {
-    id: number
-    agent: string
-    content: string
-  }): SvcResult<{ comment_id: number }> {
+  addComment(args: AddCommentArgs): SvcResult<AddCommentData> {
     return this.query.addComment(args)
   }
 

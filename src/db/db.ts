@@ -1,8 +1,8 @@
 import { Database } from 'bun:sqlite'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { MIGRATIONS } from './migrations'
 import { DEFAULT_DB_PATH, SQLITE_BUSY_TIMEOUT_MS } from '../defaults'
+import { MIGRATIONS } from './migrations'
 
 export function openDatabase(path?: string): Database {
   const dbPath = path ?? DEFAULT_DB_PATH
@@ -19,7 +19,7 @@ export function closeDatabase(db: Database): void {
   db.close()
 }
 
-function applyMigrations(db: Database) {
+function applyMigrations(db: Database): void {
   db.exec('CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)')
   const row = db.query('SELECT version FROM schema_version LIMIT 1').get() as {
     version: number
@@ -43,7 +43,7 @@ function applyMigrations(db: Database) {
   try {
     migrate()
   } catch (err) {
-    const detail = err instanceof Error ? `${err.message}` : String(err)
+    const detail = err instanceof Error ? err.message : String(err)
     throw new Error(
       `SCHEMA: migration to version ${migrationCount} failed at step ${step + 1} (from ${current}); original: ${detail}`
     )

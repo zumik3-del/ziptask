@@ -1,6 +1,8 @@
 import type { McpServer } from '@modelcontextprotocol/server'
 import { z } from 'zod/v4'
 import type { TaskService } from '../core/service'
+import { sanitizePipe, pipeJoin } from '../core/tasks'
+import { PROJECT_SLUG_PATTERN } from '../core/project-slug'
 import {
   type ToolResult,
   toToolResult,
@@ -11,8 +13,6 @@ import {
   MUTATING_ANNOTATIONS,
   READ_ONLY_ANNOTATIONS
 } from './common'
-import { sanitizePipe, pipeJoin } from '../core/tasks'
-import { PROJECT_SLUG_PATTERN } from '../core/project-slug'
 
 const CREATE_PROJECT_SHAPE = {
   slug: z
@@ -48,14 +48,17 @@ const DELETE_PROJECT_SHAPE = {
 
 export function handleCreateProject(
   svc: TaskService,
-  args: { slug?: string; folder_path: string }
+  args: z.infer<z.ZodObject<typeof CREATE_PROJECT_SHAPE>>
 ): ToolResult {
   const unknown = rejectUnknownArgs('create_project', CREATE_PROJECT_SHAPE, args)
   if (unknown) return unknown
   return toToolResult(svc.projects.create(args))
 }
 
-export function handleListProjects(svc: TaskService, args: object): ToolResult {
+export function handleListProjects(
+  svc: TaskService,
+  args: z.infer<z.ZodObject<typeof LIST_PROJECTS_SHAPE>>
+): ToolResult {
   const unknown = rejectUnknownArgs('list_projects', LIST_PROJECTS_SHAPE, args)
   if (unknown) return unknown
   const lines = svc.projects
@@ -66,24 +69,23 @@ export function handleListProjects(svc: TaskService, args: object): ToolResult {
 
 export function handleUpdateProject(
   svc: TaskService,
-  args: {
-    project: string
-    folder_path?: string
-    archived?: boolean
-  }
+  args: z.infer<z.ZodObject<typeof UPDATE_PROJECT_SHAPE>>
 ): ToolResult {
   const unknown = rejectUnknownArgs('update_project', UPDATE_PROJECT_SHAPE, args)
   if (unknown) return unknown
   return toToolResult(svc.projects.update(args))
 }
 
-export function handleDeleteProject(svc: TaskService, args: { project: string }): ToolResult {
+export function handleDeleteProject(
+  svc: TaskService,
+  args: z.infer<z.ZodObject<typeof DELETE_PROJECT_SHAPE>>
+): ToolResult {
   const unknown = rejectUnknownArgs('delete_project', DELETE_PROJECT_SHAPE, args)
   if (unknown) return unknown
   return toToolResult(svc.projects.delete(args.project))
 }
 
-export function registerProjectTools(server: McpServer, svc: TaskService) {
+export function registerProjectTools(server: McpServer, svc: TaskService): void {
   registerTool(server, svc, {
     name: 'create_project',
     annotations: MUTATING_ANNOTATIONS,

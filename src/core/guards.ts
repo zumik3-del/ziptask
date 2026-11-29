@@ -1,4 +1,3 @@
-import type { Task, TaskStatus } from './tasks'
 import {
   isValidTransition,
   TERMINAL_STATUSES,
@@ -9,9 +8,11 @@ import {
   MAX_DESCRIPTION_LENGTH,
   MAX_DEPENDS_ON,
   normalizePriority,
-  PRIORITY_INVALID_MESSAGE
+  PRIORITY_INVALID_MESSAGE,
+  type Task,
+  type TaskStatus
 } from './tasks'
-import type { TaskStore, SvcError } from './types'
+import type { CreateTaskArgs, TaskStore, SvcError, UpdateStatusArgs, UpdateTaskArgs } from './types'
 import { parseDeps, depsSatisfied, collapseDeps } from './deps'
 import { requiredError, tooLongError, optionalFieldError, epicError, textError } from './validation'
 import { RESERVED_PROJECT_SLUG } from './project-slug'
@@ -22,39 +23,10 @@ type GuardStore = Pick<
 >
 type DepsStore = Pick<TaskStore, 'statusesOf'>
 
-export type CreateTaskInput = {
-  title: string
-  description?: string | null
-  priority?: unknown
-  assignee?: string | null
-  depends_on?: number[]
-  reporter?: string
-  epic?: boolean
-  epic_id?: number
+export type CreateTaskInput = CreateTaskArgs & {
   defaultReporter: string
   project: string
   projectArchived: boolean
-}
-
-export type UpdateStatusInput = {
-  id: number
-  agent: string
-  status: TaskStatus
-  version?: number
-  comment?: string
-  renew?: boolean
-  reset_attempts?: boolean
-}
-
-export type UpdateTaskInput = {
-  id: number
-  agent: string
-  version?: number
-  title?: string
-  description?: string | null
-  priority?: unknown
-  depends_on?: number[]
-  comment?: string
 }
 
 export function editableWindowError(task: Task): SvcError | null {
@@ -72,7 +44,9 @@ export function editableWindowError(task: Task): SvcError | null {
 
 // An epic is never leased. The exact wire string is written here once, so claim_task and the
 // update_status acquisition guard can never drift apart.
-const epicNotClaimableMessage = (id: number): string => `#${id} is an epic, not claimable`
+function epicNotClaimableMessage(id: number): string {
+  return `#${id} is an epic, not claimable`
+}
 
 export function epicNotClaimableError(task: Task): SvcError | null {
   return task.is_epic ? { code: 'INVALID', message: epicNotClaimableMessage(task.id) } : null
@@ -87,18 +61,6 @@ export function claimEligibilityError(task: Task, store: DepsStore): SvcError | 
   return null
 }
 
-// The epic_id target preconditions, in ONE predicate. `null` means the target is attachable; a
-// refusal names the precondition that failed. Both call sites read this list — the up-front guard
-// maps a refusal to the caller's mistake, the in-transaction re-check maps the same refusal to the
-// promotion race — so the two copies cannot drift apart.
-//
-// The order is the up-front guard's order: a target that breaks several preconditions at once keeps
-// the message it has today.
-//
-// The project check is reachable from the guard (the target may live in another project) and
-// unreachable from the re-check: a task's project membership is immutable — nothing moves a task
-// between projects — so a re-check only ever sees a target of the same project. It lives in the
-// shared predicate because the guard needs it; the re-check inherits it and maps it to the race.
 export type EpicTargetRefusal =
   | { kind: 'missing' }
   | { kind: 'terminal' }
@@ -106,6 +68,12 @@ export type EpicTargetRefusal =
   | { kind: 'project'; project: string }
   | { kind: 'not-promotable'; status: TaskStatus }
 
+// The epic_id target preconditions, in ONE predicate: `null` means attachable, a refusal names the
+// precondition that failed. The up-front guard maps it to the caller's mistake and the
+// in-transaction re-check maps it to the promotion race, so the two copies cannot drift apart. The
+// order is the up-front guard's order, so a target that breaks several preconditions keeps the
+// message it has today. The project check is reachable from the guard only: project membership is
+// immutable, so a re-check inherits it and maps it to the race.
 export function epicTargetRefusal(target: Task | null, project: string): EpicTargetRefusal | null {
   if (!target) return { kind: 'missing' }
   if (TERMINAL_STATUSES.includes(target.status)) return { kind: 'terminal' }
@@ -183,16 +151,13 @@ export function createTaskGuard(args: CreateTaskInput, store: GuardStore): SvcEr
   if (args.epic && deps.length > 0)
     return { code: 'INVALID', message: 'epic cannot have depends_on' }
   // An epic is never leased, so it never has a holder; `assignee` means exactly "lease holder"
-  // everywhere else. Refuse rather than silently drop the caller's value — the repo also hard-writes
-  // NULL for epics, so the invariant holds even if this guard is ever bypassed.
+  // everywhere else. Refuse rather than silently drop the caller's value — the repo also
+  // hard-writes NULL for epics, so the invariant holds even if this guard is ever bypassed.
   if (args.epic && args.assignee !== undefined) {
     return { code: 'INVALID', message: 'an epic takes no assignee: it holds no lease' }
   }
-  // A regular task is born `queued`, which is no lease either: the holder is written when the task
-  // is claimed. A creation-time `assignee` would be a holder without a lease, and nothing would
-  // honour it — the queue is shared and the first claim overwrites the column. So the value is
-  // refused rather than silently dropped (the same rule as the epic above), and the repo hard-writes
-  // NULL, so the invariant holds even if this guard is ever bypassed.
+  // A regular task is born `queued`, which is no lease either: a creation-time `assignee` would be
+  // a holder without a lease and the first claim would overwrite it, so it is refused, not dropped.
   if (args.assignee !== undefined) {
     return {
       code: 'INVALID',
@@ -231,7 +196,7 @@ export function epicTargetChangedError(
 }
 
 export function updateStatusGuard(
-  args: UpdateStatusInput,
+  args: UpdateStatusArgs,
   task: Task,
   refund: boolean,
   store: GuardStore
@@ -248,11 +213,12 @@ export function updateStatusGuard(
   if (selfEdge && !renewal) {
     return { code: 'INVALID', message: 'in_progress → in_progress requires renew: true' }
   }
-  // ADR 0002: `open` is epic-only and epics never hold queued/in_progress/review/blocked. Sits after the
-  // renew-intent refusals and ahead of the transition table so the documented order holds and an epic
-  // reports itself (`#N is an epic`) rather than the transition table's `open → in_progress`. The
-  // in_progress clause excludes the renewal self-edge: that is a heartbeat on a legacy leased epic and
-  // is answered by the renewal path below with the shorter `#N is an epic`.
+  // ADR 0002: `open` is epic-only and epics never hold queued/in_progress/review/blocked. Sits
+  // after the renew-intent refusals and ahead of the transition table so the documented order holds
+  // and an epic reports itself (`#N is an epic`) rather than the transition table's
+  // `open → in_progress`. The in_progress clause excludes the renewal self-edge: that is a
+  // heartbeat on a legacy leased epic and is answered by the renewal path below with the shorter
+  // `#N is an epic`.
   if (!task.is_epic && args.status === 'open') {
     return { code: 'INVALID', message: `${task.status} → open` }
   }
@@ -295,7 +261,7 @@ export function updateStatusGuard(
 }
 
 export function updateTaskGuard(
-  args: UpdateTaskInput,
+  args: UpdateTaskArgs,
   task: Task,
   store: GuardStore
 ): SvcError | null {

@@ -1,7 +1,7 @@
+import { CANDIDATES_PAGE_SIZE } from '../defaults'
 import type { Task } from './tasks'
 import type { CandidateStore } from './types'
 import { parseDeps, depsSatisfied } from './deps'
-import { CANDIDATES_PAGE_SIZE } from '../defaults'
 
 export function readyCandidates(
   store: CandidateStore,

@@ -128,6 +128,9 @@
                       "ChildStatusCounts",
                       "CommentRow",
                       "CommentStore",
+                      "CreatedTask",
+                      "ExpiredLease",
+                      "InsertProjectInput",
                       "InsertTaskInput",
                       "LeaseStore",
                       "ListTasksFilters",
@@ -136,7 +139,10 @@
                       "ProjectStore",
                       "Store",
                       "SvcResult",
+                      "TaskRowsPage",
                       "TaskStore",
+                      "TimelineRow",
+                      "UpdateProjectPatch",
                       "UpdateTaskPatch"
                     ]
                   }

@@ -7,6 +7,82 @@ import type {
   StatusWrite
 } from './tasks'
 
+export type CreateTaskArgs = {
+  title: string
+  description?: string
+  priority?: unknown
+  assignee?: string
+  depends_on?: number[]
+  reporter?: string
+  epic?: boolean
+  epic_id?: number
+  project?: string
+}
+
+export type ClaimTaskArgs = {
+  agent: string
+  taskId?: number
+  leaseTtlMin?: number
+  project?: string
+}
+
+export type UpdateStatusArgs = {
+  id: number
+  agent: string
+  status: TaskStatus
+  version?: number
+  comment?: string
+  renew?: boolean
+  reset_attempts?: boolean
+}
+
+export type UpdateTaskArgs = {
+  id: number
+  agent: string
+  version?: number
+  title?: string
+  description?: string | null
+  priority?: unknown
+  depends_on?: number[]
+  comment?: string
+}
+
+export type AddCommentArgs = {
+  id: number
+  agent: string
+  content: string
+}
+
+export type CreateProjectArgs = {
+  slug?: string
+  folder_path?: string
+}
+
+export type UpdateProjectArgs = {
+  project: string
+  folder_path?: string
+  archived?: boolean
+}
+
+export type InsertProjectInput = {
+  slug: string
+  folderPath: string
+  now: string
+}
+
+export type UpdateProjectPatch = {
+  folderPath?: string
+  archived?: boolean
+}
+
+export type CreatedTask = { id: number; status: CreatedTaskStatus }
+
+export type ClaimTaskData = { id: number; leaseTtlMin: number; task: Readonly<Task> }
+
+export type AddCommentData = { comment_id: number }
+
+export type UpdateTaskField = 'title' | 'description' | 'priority' | 'depends_on'
+
 export type InsertTaskInput = {
   title: string
   description: string | null
@@ -54,10 +130,14 @@ export type TaskView = {
 
 export type TaskListPage = { tasks: ReadonlyArray<Readonly<Task>>; total: number }
 
+export type TaskRowsPage = { rows: Task[]; total: number }
+
 export type TaskBatch = { items: Array<{ id: number; task: Readonly<Task> | null }>; total: number }
 
+export type ExpiredLease = Pick<Task, 'id' | 'version' | 'attempts' | 'max_attempts'>
+
 export interface LeaseStore {
-  expiredLeases(nowIso: string): Array<Pick<Task, 'id' | 'version' | 'attempts' | 'max_attempts'>>
+  expiredLeases(nowIso: string): ExpiredLease[]
   reapTransition(
     id: number,
     expectedVersion: number,
@@ -70,9 +150,9 @@ export interface LeaseStore {
 
 export interface TaskStore {
   getTaskRow(id: number): Task | null
-  insertTask(task: InsertTaskInput): { id: number; status: CreatedTaskStatus }
+  insertTask(task: InsertTaskInput): CreatedTask
   deleteTask(id: number): void
-  listTasks(filters: ListTasksFilters): { rows: Task[]; total: number }
+  listTasks(filters: ListTasksFilters): TaskRowsPage
   queuedCandidates(limit: number, projectId: number, offset?: number): Task[]
   depsOf(id: number): string | null
   statusesOf(ids: number[]): Map<number, TaskStatus>
@@ -95,22 +175,17 @@ export interface TaskStore {
 }
 
 export interface ProjectStore {
-  insertProject(project: { slug: string; folderPath: string; now: string }): number
+  insertProject(project: InsertProjectInput): number
   projectBySlug(slug: string): ProjectRow | null
   projectSlugs(): string[]
   listProjects(): ProjectListItem[]
-  updateProject(id: number, patch: { folderPath?: string; archived?: boolean }, now: string): number
+  updateProject(id: number, patch: UpdateProjectPatch, now: string): number
   deleteProject(id: number): number
   projectTaskCount(id: number): number
 }
 
 export interface CommentStore {
-  insertComment(
-    taskId: number,
-    agent: string,
-    content: string,
-    type?: 'comment' | 'resolution'
-  ): number
+  insertComment(taskId: number, agent: string, content: string, type?: CommentType): number
   commentsOf(taskId: number): CommentRow[]
 }
 
@@ -125,7 +200,7 @@ export interface AuditStore {
   timelineEntries(taskId: number, limit: number, sinceIso?: string): TimelineRow[]
 }
 
-export interface Store extends TaskStore, ProjectStore, CommentStore, AuditStore, LeaseStore {}
+export type Store = TaskStore & ProjectStore & CommentStore & AuditStore & LeaseStore
 
 export type LifecycleStore = Pick<
   TaskStore,
@@ -203,8 +278,9 @@ export type UpdateStatusData = {
   version: number
   attempts?: number
 }
+
 export type UpdateTaskData = {
   id: number
   version: number
-  changed: ('title' | 'description' | 'priority' | 'depends_on')[]
+  changed: UpdateTaskField[]
 }
