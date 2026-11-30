@@ -63,8 +63,8 @@ const LEAF = {
   http: {
     maxSessions: z.number().int().positive(),
     sessionTtlMs: z.number().int().positive(),
-    allowedHosts: z.array(z.string()).transform(normalizeAllowedHosts),
-    allowedOrigins: z.array(z.string()).transform(normalizeAllowedOrigins),
+    allowedHosts: z.array(z.string()),
+    allowedOrigins: z.array(z.string()),
     allowNonLoopbackBind: z.boolean()
   },
   defaults: {
@@ -97,7 +97,11 @@ const SettingsSchema = z
 
 const CompleteSettingsSchema = z.object({
   ...leaves,
-  http: z.object(LEAF.http),
+  http: z.object({
+    ...LEAF.http,
+    allowedHosts: z.array(z.string()).transform(normalizeAllowedHosts),
+    allowedOrigins: z.array(z.string()).transform(normalizeAllowedOrigins)
+  }),
   defaults: z.object({
     priority: PRIORITY_INPUT.transform((value) => normalizePriority(value) ?? DEFAULT_PRIORITY),
     ...LEAF.defaults
@@ -251,15 +255,39 @@ export function isLoopbackHost(host: string): boolean {
 }
 
 const SCHEME_WILDCARD = /^([a-z][a-z0-9+.-]*):\/\/\*$/
+const ENTRY_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//
+const ENTRY_PATH = /[/?#]/
+
+// An entry is unusable when its raw form cannot become an allowlist hostname: a host entry
+// carrying a scheme or path is reduced by URL parsing to a fragment of itself (e.g.
+// 'http://example.com' becomes 'http'), and a value that does not parse as an origin is kept
+// verbatim today yet a request can never match it. Both are dropped and reported instead.
+function isUnusableHostEntry(entry: string): boolean {
+  const value = entry.trim().toLowerCase()
+  if (value === '' || value === '*') return false
+  if (ENTRY_SCHEME.test(value) || ENTRY_PATH.test(value)) return true
+  try {
+    return new URL(`http://${value}`).hostname === ''
+  } catch {
+    return true
+  }
+}
+
+function isUnusableOriginEntry(entry: string): boolean {
+  const value = entry.trim().toLowerCase()
+  if (value === '' || value === '*' || SCHEME_WILDCARD.test(value)) return false
+  try {
+    const path = new URL(value.includes('://') ? value : `http://${value}`).pathname
+    return path !== '' && path !== '/'
+  } catch {
+    return true
+  }
+}
 
 function normalizeHostEntry(entry: string): string | null {
   const value = entry.trim().toLowerCase()
-  if (value === '' || value === '*') return null
-  try {
-    return new URL(`http://${value}`).hostname
-  } catch {
-    return value
-  }
+  if (value === '' || value === '*' || isUnusableHostEntry(entry)) return null
+  return new URL(`http://${value}`).hostname
 }
 
 function normalizeOriginEntry(entry: string): string | null {
@@ -269,12 +297,9 @@ function normalizeOriginEntry(entry: string): string | null {
   if (wildcard) {
     return wildcard[1] === 'http' || wildcard[1] === 'https' ? null : value
   }
-  try {
-    const hostname = new URL(value.includes('://') ? value : `http://${value}`).hostname
-    return hostname === '' ? null : hostname
-  } catch {
-    return value
-  }
+  if (isUnusableOriginEntry(entry)) return null
+  const hostname = new URL(value.includes('://') ? value : `http://${value}`).hostname
+  return hostname === '' ? null : hostname
 }
 
 function normalizeEntries(
@@ -305,8 +330,30 @@ export function resolveAllowedOrigins(configured: string[]): string[] {
   return normalizeEntries([...localhostAllowedOrigins(), ...configured], normalizeOriginEntry)
 }
 
+function warnUnusableEntries(
+  raw: unknown,
+  key: string,
+  isUnusable: (entry: string) => boolean,
+  warn?: (message: string, fields: Record<string, unknown>) => void
+): void {
+  if (!warn || !Array.isArray(raw)) return
+  for (const entry of raw) {
+    if (typeof entry === 'string' && isUnusable(entry)) {
+      warn(`ignoring unusable ${key} entry`, { value: entry })
+    }
+  }
+}
+
 // A non-loopback bind is refused until the operator either lists the client-facing hostnames or
 // explicitly acknowledges that the bind does not widen the loopback-only allowlist.
+const WILDCARD_HOSTS = new Set(['0.0.0.0', '::', '[::]', '0:0:0:0:0:0:0:0'])
+
+export const BIND_REFUSAL_PREFIX = 'refusing to bind non-loopback host'
+
+function isWildcardHost(host: string): boolean {
+  return WILDCARD_HOSTS.has(host.trim().toLowerCase())
+}
+
 export function nonLoopbackBindRefusal(
   host: string,
   allowedHosts: string[],
@@ -314,9 +361,11 @@ export function nonLoopbackBindRefusal(
 ): string | null {
   if (isLoopbackHost(host) || allowNonLoopbackBind) return null
   if (normalizeAllowedHosts(allowedHosts).length > 0) return null
+  const hint = isWildcardHost(host)
+    ? 'list the client-facing hostnames in http.allowedHosts instead of the wildcard address itself'
+    : `set http.allowedHosts (e.g. ["${host}"])`
   return (
-    `refusing to bind non-loopback host '${host}': set http.allowedHosts ` +
-    `(e.g. ["${host}"]) or http.allowNonLoopbackBind: true ` +
+    `${BIND_REFUSAL_PREFIX} '${host}': ${hint} or http.allowNonLoopbackBind: true ` +
     '(env ZIPTASK_HTTP_ALLOWED_HOSTS / ZIPTASK_HTTP_ALLOW_NON_LOOPBACK_BIND)'
   )
 }
@@ -422,6 +471,17 @@ export function loadSettings(opts?: {
   const validated = CompleteSettingsSchema.safeParse(merged)
   if (!validated.success) {
     throw new Error(`Invalid configuration after env overrides: ${formatIssues(validated.error)}`)
+  }
+
+  const http = (merged as Record<string, unknown>).http
+  if (isPlainObject(http)) {
+    warnUnusableEntries(http.allowedHosts, 'http.allowedHosts', isUnusableHostEntry, opts?.warn)
+    warnUnusableEntries(
+      http.allowedOrigins,
+      'http.allowedOrigins',
+      isUnusableOriginEntry,
+      opts?.warn
+    )
   }
 
   return validated.data

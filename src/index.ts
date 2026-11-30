@@ -4,7 +4,7 @@ import { TaskRepo } from './db/repo'
 import { TaskService, type TaskServiceOptions } from './core/service'
 import { createMcpServer } from './mcp/server'
 import { startHttp } from './server'
-import { CLI_USAGE, parseCliArgs, loadSettings, type CliArgs } from './config'
+import { BIND_REFUSAL_PREFIX, CLI_USAGE, parseCliArgs, loadSettings, type CliArgs } from './config'
 import { createLogger, normalizeError } from './logger'
 import { VERSION } from './version'
 
@@ -83,6 +83,12 @@ try {
 } catch (err) {
   if (err instanceof Error && err.message.startsWith('SCHEMA:')) {
     logger.error('startup failed', err)
+    process.exit(1)
+  }
+  // A refused bind aborts startup whichever log level is configured: an operator running with
+  // ZIPTASK_LOG_LEVEL=off must still see why the process did not start.
+  if (err instanceof Error && err.message.startsWith(BIND_REFUSAL_PREFIX)) {
+    process.stderr.write(`${err.message}\n`)
     process.exit(1)
   }
   throw err
