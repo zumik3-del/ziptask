@@ -107,5 +107,9 @@ export const MIGRATIONS = [
 
   `UPDATE tasks SET status = 'open', lease_expires_at = NULL, assignee = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE is_epic = 1 AND status IN ('queued', 'in_progress', 'review', 'blocked')`,
   `UPDATE tasks SET lease_expires_at = NULL, assignee = NULL WHERE is_epic = 1 AND (lease_expires_at IS NOT NULL OR assignee IS NOT NULL)`,
-  `CREATE INDEX IF NOT EXISTS idx_tasks_project_created_at_id ON tasks(project_id, created_at DESC, id DESC)`
+  `CREATE INDEX IF NOT EXISTS idx_tasks_project_created_at_id ON tasks(project_id, created_at DESC, id DESC)`,
+
+  `DROP INDEX IF EXISTS idx_tasks_status_priority`,
+  `DROP INDEX IF EXISTS idx_tasks_assignee_status`,
+  `DROP INDEX IF EXISTS idx_tasks_created_at_id`
 ]
