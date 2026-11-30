@@ -1357,3 +1357,75 @@ describe('TaskService error contract after the hygiene refactor (#1445)', () => 
     })
   })
 })
+
+// #2760: the candidate scan is now thin (id + depends_on) and the rows are hydrated in scan order.
+// The rewrite must not change what a caller sees: the queue order, the pipe line and the auto-pick
+// are pinned across a page boundary (CANDIDATES_PAGE_SIZE = 100), where a ready row sits in the
+// first page behind blocked rows and the rest follow in the second page.
+describe('queue parity across a candidate page boundary (#2760)', () => {
+  const BLOCKED_AT = '2026-01-01T00:00:00.000Z'
+  const READY_AT = '2026-01-01T00:00:01.000Z'
+
+  function seedAt(title: string, createdAt: string, dependsOn: number[] = []): number {
+    return repo.insertTask({
+      title,
+      description: null,
+      status: 'queued',
+      priority: 'p2',
+      reporter: 'dev',
+      depends_on: JSON.stringify(dependsOn),
+      now: createdAt,
+      maxAttempts: 3,
+      projectId: testProjectId(repo)
+    }).id
+  }
+
+  function seedQueue(): { mid: number; tail: number[] } {
+    let mid = 0
+    repo.transaction(() => {
+      for (let i = 1; i <= 105; i++) {
+        if (i === 50) mid = seedAt('ready-mid', BLOCKED_AT)
+        else seedAt(`blocked ${i}`, BLOCKED_AT, [999999])
+      }
+      return ok(undefined)
+    })
+    const tail = [
+      seedAt('ready-a', READY_AT),
+      seedAt('ready-b', READY_AT),
+      seedAt('ready-c', READY_AT)
+    ]
+    return { mid, tail }
+  }
+
+  test('list_queue yields the ready rows in scan order across two pages', () => {
+    const { mid, tail } = seedQueue()
+
+    expect(text(handleListQueue(svc, { limit: 10 })).split('\n')).toEqual([
+      `${mid}|p2|ready-mid`,
+      `${tail[0]}|p2|ready-a`,
+      `${tail[1]}|p2|ready-b`,
+      `${tail[2]}|p2|ready-c`
+    ])
+  })
+
+  test('a limit smaller than the ready set stops the scan on the page that fills it', () => {
+    const { mid, tail } = seedQueue()
+
+    expect(repo.queuedCandidates(100, testProjectId(repo), 0).map((row) => row.id)).toContain(mid)
+    expect(text(handleListQueue(svc, { limit: 2 })).split('\n')).toEqual([
+      `${mid}|p2|ready-mid`,
+      `${tail[0]}|p2|ready-a`
+    ])
+  })
+
+  test('claim_task auto-picks the same head the hydrated queue yields', () => {
+    const { mid } = seedQueue()
+
+    const claim = json(handleClaimTask(svc, { agent: 'agent-1' }))
+
+    expect(claim.id).toBe(mid)
+    expect(claim.version).toBe(2)
+    expect(claim.lease_ttl_min).toBe(15)
+    expect(getTaskRow(db, mid).status).toBe('in_progress')
+  })
+})

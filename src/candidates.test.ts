@@ -5,6 +5,9 @@ import { TaskRepo } from './db/repo'
 import { TaskService } from './core/service'
 import { handleClaimTask, handleListQueue } from './mcp/task-tools'
 import { createTestDb, closeTestDb, json, text, testProjectId } from './test-context'
+import { readyCandidates } from './core/candidates'
+import type { CandidateStore } from './core/types'
+import type { Task } from './core/tasks'
 
 let db: Database
 let repo: TaskRepo
@@ -93,5 +96,93 @@ describe('candidate pagination past the clamped offset (#1847)', () => {
 
     const tail = repo.queuedCandidates(100, projectId, 1100)
     expect(tail.map((task) => task.id)).toEqual([ids[1100]])
+  })
+})
+
+function hydratedTask(id: number, title: string): Task {
+  return {
+    id,
+    title,
+    description: null,
+    status: 'queued',
+    priority: 'p2',
+    assignee: null,
+    reporter: 'dev',
+    depends_on: '[]',
+    attempts: 0,
+    max_attempts: 3,
+    lease_expires_at: null,
+    version: 1,
+    created_at: CREATED_AT,
+    updated_at: CREATED_AT,
+    completed_at: null,
+    epic_id: null,
+    is_epic: false,
+    project: 'test'
+  }
+}
+
+function candidateStore(
+  scanned: Array<Pick<Task, 'id' | 'depends_on'>>,
+  hydrated: Array<[number, Task | null]>
+): CandidateStore {
+  return {
+    queuedCandidates: () => scanned,
+    statusesOf: () => new Map(),
+    batchTasks: () => new Map(hydrated)
+  }
+}
+
+describe('thin candidate scan and hydration (#2760)', () => {
+  test('queuedCandidates carries exactly id and depends_on, never a task body or the project slug', () => {
+    const id = seedQueued('thin', { dependsOn: [7] })
+    const [row] = repo.queuedCandidates(100, projectId)
+
+    expect(row.id).toBe(id)
+    expect(JSON.parse(row.depends_on)).toEqual([7])
+    expect(Object.keys(row).sort()).toEqual(['depends_on', 'id'])
+  })
+
+  test('readyCandidates hydrates the scanned ids into full tasks', () => {
+    const id = seedQueued('hydrated')
+
+    const ready = readyCandidates(repo, 10, 10_000, projectId)
+
+    expect(ready.map((task) => task.id)).toEqual([id])
+    expect(ready[0].title).toBe('hydrated')
+    expect(ready[0].status).toBe('queued')
+    expect(ready[0].project).toBe('test')
+  })
+
+  test('a hydration miss is skipped, never yielded as a partial row', () => {
+    const store = candidateStore(
+      [
+        { id: 1, depends_on: '[]' },
+        { id: 2, depends_on: '[]' }
+      ],
+      [
+        [1, hydratedTask(1, 'first')],
+        [2, null]
+      ]
+    )
+
+    expect(readyCandidates(store, 10, 10_000, 1)).toEqual([hydratedTask(1, 'first')])
+  })
+
+  test('hydration follows the scan order, not the batch map order', () => {
+    const store = candidateStore(
+      [
+        { id: 3, depends_on: '[]' },
+        { id: 1, depends_on: '[]' },
+        { id: 2, depends_on: '[]' }
+      ],
+      [
+        [2, hydratedTask(2, 'second')],
+        [1, hydratedTask(1, 'first')],
+        [3, hydratedTask(3, 'third')]
+      ]
+    )
+
+    expect(readyCandidates(store, 10, 10_000, 1).map((task) => task.id)).toEqual([3, 1, 2])
   })
 })
