@@ -73,6 +73,9 @@ try {
       dbPath: settings.dbPath,
       maxSessions: settings.http.maxSessions,
       sessionTtlMs: settings.http.sessionTtlMs,
+      allowedHosts: settings.http.allowedHosts,
+      allowedOrigins: settings.http.allowedOrigins,
+      allowNonLoopbackBind: settings.http.allowNonLoopbackBind,
       logger,
       onShutdown: () => closeDatabase(db)
     })
