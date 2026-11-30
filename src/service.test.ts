@@ -13,6 +13,7 @@ import {
   MAX_TITLE_LENGTH
 } from './core/tasks'
 import { ok } from './core/result'
+import type { Task } from './core/tasks'
 import { DEFAULT_REPORTER } from './defaults'
 import type { Store, SvcResult } from './core/types'
 import { TaskRepo } from './db/repo'
@@ -1532,5 +1533,44 @@ describe('queue parity across a candidate page boundary (#2760)', () => {
     expect(claim.version).toBe(2)
     expect(claim.lease_ttl_min).toBe(15)
     expect(getTaskRow(db, mid).status).toBe('in_progress')
+  })
+})
+
+// #2775: a hydration miss is what a competing writer on the same DB produces - the row is scanned,
+// then gone before batchTasks runs. The service seam must still fill the requested limit.
+describe('queue hydration miss (#2775)', () => {
+  class RepoWithRacingDelete extends TaskRepo {
+    private raced = false
+
+    constructor(
+      db: Database,
+      private readonly victim: number
+    ) {
+      super(db)
+    }
+
+    override batchTasks(ids: number[]): Map<number, Task | null> {
+      if (!this.raced && ids.includes(this.victim)) {
+        this.raced = true
+        this.deleteTask(this.victim)
+      }
+      return super.batchTasks(ids)
+    }
+  }
+
+  test('list_queue fills the limit when the first scanned id is deleted before hydration', () => {
+    const victim = insertTaskRow(repo, { title: 'vanishing', reporter: 'dev' })
+    const second = insertTaskRow(repo, { title: 'second', reporter: 'dev' })
+    const third = insertTaskRow(repo, { title: 'third', reporter: 'dev' })
+    const racingSvc = new TaskService(new RepoWithRacingDelete(db, victim), {
+      leaseTtlMin: 15,
+      scope: 'test'
+    })
+
+    expect(text(handleListQueue(racingSvc, { limit: 2 })).split('\n')).toEqual([
+      `${second}|p2|second`,
+      `${third}|p2|third`
+    ])
+    expect(getTaskRow(db, victim)).toBeNull()
   })
 })

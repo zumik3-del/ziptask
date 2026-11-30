@@ -1,10 +1,11 @@
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test'
+import { describe, test, expect, beforeEach, afterEach, spyOn } from 'bun:test'
 import type { Database } from 'bun:sqlite'
 import { ok } from './core/result'
 import { TaskRepo } from './db/repo'
 import { TaskService } from './core/service'
 import { handleClaimTask, handleListQueue } from './mcp/task-tools'
 import { createTestDb, closeTestDb, json, text, testProjectId } from './test-context'
+import { CANDIDATES_PAGE_SIZE } from './defaults'
 import { readyCandidates } from './core/candidates'
 import type { CandidateStore } from './core/types'
 import type { Task } from './core/tasks'
@@ -184,5 +185,97 @@ describe('thin candidate scan and hydration (#2760)', () => {
     )
 
     expect(readyCandidates(store, 10, 10_000, 1).map((task) => task.id)).toEqual([3, 1, 2])
+  })
+})
+
+type CandidateCalls = {
+  offsets: number[]
+  statusIds: number[][]
+  hydratedIds: number[][]
+}
+
+function numberedIds(count: number, first = 1): number[] {
+  return Array.from({ length: count }, (_, index) => first + index)
+}
+
+function recordingStore(
+  pages: number[][],
+  hydrate: (id: number) => Task | null
+): { store: CandidateStore; calls: CandidateCalls } {
+  const calls: CandidateCalls = { offsets: [], statusIds: [], hydratedIds: [] }
+  const store: CandidateStore = {
+    queuedCandidates: (_limit, _projectId, offset) => {
+      const from = offset ?? 0
+      calls.offsets.push(from)
+      return (pages[from / CANDIDATES_PAGE_SIZE] ?? []).map((id) => ({ id, depends_on: '[]' }))
+    },
+    statusesOf: (ids) => {
+      calls.statusIds.push([...ids])
+      return new Map()
+    },
+    batchTasks: (ids) => {
+      calls.hydratedIds.push([...ids])
+      return new Map(ids.map((id) => [id, hydrate(id)]))
+    }
+  }
+  return { store, calls }
+}
+
+// #2775: the page budget is spent only by rows that survive hydration, so a concurrently deleted
+// id must be skipped without shortening the page, without a second hydration call and without
+// re-scanning the page it came from.
+describe('a hydration miss keeps the page filling (#2775)', () => {
+  test('a scanned id missing from hydration does not spend the budget', () => {
+    const { store, calls } = recordingStore([numberedIds(3)], (id) =>
+      id === 1 ? null : hydratedTask(id, `task ${id}`)
+    )
+
+    expect(readyCandidates(store, 2, 10_000, 1)).toEqual([
+      hydratedTask(2, 'task 2'),
+      hydratedTask(3, 'task 3')
+    ])
+    expect(calls.hydratedIds).toEqual([[1, 2, 3]])
+  })
+
+  test('the scan keeps filling from the next page when the first yields one live row', () => {
+    const firstPage = numberedIds(CANDIDATES_PAGE_SIZE)
+    const { store, calls } = recordingStore([firstPage, [101, 102]], (id) =>
+      id === 100 || id === 101 ? hydratedTask(id, `task ${id}`) : null
+    )
+
+    expect(readyCandidates(store, 2, 10_000, 1).map((task) => task.id)).toEqual([100, 101])
+    expect(calls.offsets).toEqual([0, CANDIDATES_PAGE_SIZE])
+    expect(calls.hydratedIds).toEqual([firstPage, [101, 102]])
+  })
+
+  test('hydration is one batchTasks call per page over the scanned ids in scan order', () => {
+    const { store, calls } = recordingStore([[3, 1, 2]], (id) => hydratedTask(id, `task ${id}`))
+
+    expect(readyCandidates(store, 2, 10_000, 1).map((task) => task.id)).toEqual([3, 1])
+    expect(calls.hydratedIds).toEqual([[3, 1, 2]])
+    expect(calls.statusIds.flat()).toEqual([])
+  })
+
+  test('an all-missing page terminates with an empty result', () => {
+    const { store, calls } = recordingStore([numberedIds(CANDIDATES_PAGE_SIZE)], () => null)
+
+    expect(readyCandidates(store, 2, 10_000, 1)).toEqual([])
+    expect(calls.offsets).toEqual([0, CANDIDATES_PAGE_SIZE])
+  })
+
+  test('a dependency-free page issues no status query', () => {
+    const id = seedQueued('no deps')
+    const original = db.query.bind(db)
+    const spy = spyOn(db, 'query').mockImplementation((statement: string) => original(statement))
+    try {
+      expect(readyCandidates(repo, 10, 10_000, projectId).map((task) => task.id)).toEqual([id])
+    } finally {
+      spy.mockRestore()
+    }
+
+    const statements = spy.mock.calls.map(([statement]) => statement)
+    expect(statements.some((statement) => statement.includes('SELECT id, status FROM tasks'))).toBe(
+      false
+    )
   })
 })
