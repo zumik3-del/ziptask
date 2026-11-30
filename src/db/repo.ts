@@ -164,20 +164,25 @@ export class TaskRepo implements TaskStore, ProjectStore, CommentStore, AuditSto
     return { rows: rows.map(toTask), total }
   }
 
-  queuedCandidates(limit: number, projectId: number, offset?: number): Task[] {
+  queuedCandidates(
+    limit: number,
+    projectId: number,
+    offset?: number
+  ): Array<Pick<Task, 'id' | 'depends_on'>> {
     const n = clampLimit(limit, 0)
     const o = clampCursor(offset ?? 0, 0)
     // INDEXED BY only matches when the partial index's predicate is in the statement text: a bind
     // parameter there fails with "no query solution", so the status is interpolated from STATUS at
     // build time - and changing that constant means changing the migration's predicate too.
-    const rows = this.db
+    // The projection stays thin on purpose: a scan can cross thousands of rows, so it carries the
+    // dependency edge and the hydration key, never a task body or the project slug.
+    return this.db
       .query(
-        `SELECT t.*, p.slug AS project FROM tasks t INDEXED BY idx_tasks_queued_candidates LEFT JOIN projects p ON p.id = t.project_id WHERE t.status = '${STATUS.queued}' AND t.is_epic = 0 AND t.project_id = ?
+        `SELECT t.id, t.depends_on FROM tasks t INDEXED BY idx_tasks_queued_candidates WHERE t.status = '${STATUS.queued}' AND t.is_epic = 0 AND t.project_id = ?
        ORDER BY ${PRIORITY_ORDER_SQL}, t.created_at ASC, t.id ASC
        LIMIT ? OFFSET ?`
       )
-      .all(projectId, n, o) as TaskRow[]
-    return rows.map(toTask)
+      .all(projectId, n, o) as Array<Pick<Task, 'id' | 'depends_on'>>
   }
 
   depsOf(id: number): string | null {

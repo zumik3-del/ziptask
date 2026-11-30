@@ -27,12 +27,19 @@ export function readyCandidates(
       for (const dep of deps) allDeps.add(dep)
     }
     const depStatuses = store.statusesOf(Array.from(allDeps))
+    const matched: number[] = []
     for (const row of page) {
-      if (ready.length >= limit) break
+      if (ready.length + matched.length >= limit) break
       if (yielded.has(row.id)) continue
-      if (depsSatisfied(depStatuses, depCache.get(row.id)!)) {
-        ready.push(row)
-        yielded.add(row.id)
+      if (depsSatisfied(depStatuses, depCache.get(row.id)!)) matched.push(row.id)
+    }
+    if (matched.length > 0) {
+      const hydrated = store.batchTasks(matched)
+      for (const id of matched) {
+        const task = hydrated.get(id)
+        if (!task) continue
+        ready.push(task)
+        yielded.add(id)
       }
     }
     offset += CANDIDATES_PAGE_SIZE
