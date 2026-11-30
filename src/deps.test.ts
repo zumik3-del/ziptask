@@ -1,6 +1,12 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test'
 import type { Database } from 'bun:sqlite'
-import { collapseDeps, createsCycle, depsSatisfied, parseDeps } from './core/deps'
+import {
+  collapseDeps,
+  createsCycle,
+  createsCycleBatched,
+  depsSatisfied,
+  parseDeps
+} from './core/deps'
 import { ok } from './core/result'
 import { MAX_DEPENDS_ON } from './core/tasks'
 import { TaskRepo } from './db/repo'
@@ -412,6 +418,60 @@ describe('listQueue dep-aware priority ordering (#767)', () => {
     const queue = text(handleListQueue(svc, {}))
     const ids = queue.split('\n').map((line) => Number(line.split('|')[0]))
     expect(ids).toEqual([p2a, p2b])
+  })
+})
+
+describe('createsCycleBatched batches one round per BFS level (#2764)', () => {
+  function countingLookup(graph: Map<number, number[]>) {
+    const calls: number[][] = []
+    const depsOfMany = (ids: number[]): Map<number, string | null> => {
+      calls.push(ids)
+      return new Map(ids.map((id) => [id, JSON.stringify(graph.get(id) ?? [])]))
+    }
+    return { depsOfMany, calls }
+  }
+
+  test('a flat 100-id frontier is a single round', () => {
+    const ids = Array.from({ length: 100 }, (_, i) => i + 1)
+    const { depsOfMany, calls } = countingLookup(new Map())
+    expect(createsCycleBatched(depsOfMany, 500, ids)).toBe(false)
+    expect(calls).toEqual([ids])
+  })
+
+  test('a chain visits one level per round, never one lookup per node', () => {
+    const { depsOfMany, calls } = countingLookup(
+      new Map([
+        [1, [2]],
+        [2, [3]],
+        [3, []]
+      ])
+    )
+    expect(createsCycleBatched(depsOfMany, 500, [1])).toBe(false)
+    expect(calls).toEqual([[1], [2], [3]])
+  })
+
+  test('a back edge to the task is a cycle before any lookup', () => {
+    const { depsOfMany, calls } = countingLookup(new Map())
+    expect(createsCycleBatched(depsOfMany, 7, [8, 7])).toBe(true)
+    expect(calls).toEqual([])
+  })
+
+  test('a task id reachable two levels down is a cycle', () => {
+    const { depsOfMany, calls } = countingLookup(
+      new Map([
+        [1, [2]],
+        [2, [3]],
+        [3, []]
+      ])
+    )
+    expect(createsCycleBatched(depsOfMany, 3, [1])).toBe(true)
+    expect(calls).toEqual([[1], [2]])
+  })
+
+  test('no deps is no round and no cycle', () => {
+    const { depsOfMany, calls } = countingLookup(new Map())
+    expect(createsCycleBatched(depsOfMany, 7, [])).toBe(false)
+    expect(calls).toEqual([])
   })
 })
 

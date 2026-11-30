@@ -13,7 +13,14 @@ import {
 } from './tasks'
 import type { TaskStore, SvcError } from './types'
 import { parseDeps, depsSatisfied, collapseDeps } from './deps'
-import { requiredError, tooLongError, optionalFieldError, epicError, textError } from './validation'
+import {
+  requiredError,
+  tooLongError,
+  optionalFieldError,
+  epicError,
+  textError,
+  reporterOrDefault
+} from './validation'
 import { RESERVED_PROJECT_SLUG } from './project-slug'
 
 type GuardStore = Pick<
@@ -164,7 +171,7 @@ export function createTaskGuard(args: CreateTaskInput, store: GuardStore): SvcEr
     requiredError(args.title, 'title') ?? tooLongError(args.title, MAX_TITLE_LENGTH, 'title')
   if (titleErr) return titleErr
   const reporterErr = tooLongError(
-    args.reporter ?? args.defaultReporter,
+    reporterOrDefault(args.reporter, args.defaultReporter),
     MAX_AGENT_LENGTH,
     'reporter'
   )
