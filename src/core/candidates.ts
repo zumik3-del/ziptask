@@ -29,14 +29,15 @@ export function readyCandidates(
     const depStatuses = store.statusesOf(Array.from(allDeps))
     const matched: number[] = []
     for (const row of page) {
-      if (ready.length + matched.length >= limit) break
       if (yielded.has(row.id)) continue
       if (depsSatisfied(depStatuses, depCache.get(row.id)!)) matched.push(row.id)
     }
     if (matched.length > 0) {
       const hydrated = store.batchTasks(matched)
       for (const id of matched) {
+        if (ready.length >= limit) break
         const task = hydrated.get(id)
+        // Only a hydrated row spends the budget: a concurrent delete must not shrink the page.
         if (!task) continue
         ready.push(task)
         yielded.add(id)
