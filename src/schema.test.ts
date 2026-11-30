@@ -242,3 +242,213 @@ describe('schema guard (v1.6)', () => {
     }
   })
 })
+
+describe('schema 33 -> 36 (dead-index drop)', () => {
+  const V33_STATEMENT_COUNT = 33
+  const SEED_TIME = '2026-01-01T00:00:00.000Z'
+  const FUTURE_LEASE = '2099-01-01T00:00:00.000Z'
+  const DEAD_INDEXES = [
+    'idx_tasks_assignee_status',
+    'idx_tasks_created_at_id',
+    'idx_tasks_status_priority'
+  ]
+  const LIVE_INDEXES = [
+    'idx_tasks_project_created_at_id',
+    'idx_tasks_project_status_priority',
+    'idx_tasks_status_completed'
+  ]
+
+  const indexNames = (db: Database): string[] =>
+    (db.query("SELECT name FROM sqlite_master WHERE type='index'").all() as { name: string }[])
+      .map((r) => r.name)
+      .sort()
+
+  const buildV33Db = (path: string): void => {
+    const raw = new Database(path)
+    raw.exec('PRAGMA foreign_keys = ON')
+    const build = raw.transaction(() => {
+      for (let i = 0; i < V33_STATEMENT_COUNT; i++) raw.exec(MIGRATIONS[i])
+      raw.run('DELETE FROM schema_version')
+      raw.run('INSERT INTO schema_version (version) VALUES (?)', [V33_STATEMENT_COUNT])
+      raw.run(
+        'INSERT INTO projects (slug, folder_path, created_at, updated_at) VALUES (?, ?, ?, ?)',
+        ['p', '/tmp/p', SEED_TIME, SEED_TIME]
+      )
+      const projectId = (
+        raw.query('SELECT id FROM projects WHERE slug = ?').get('p') as { id: number }
+      ).id
+      const seedTask = (
+        title: string,
+        status: string,
+        fields: {
+          assignee?: string
+          lease?: string
+          completedAt?: string
+          isEpic?: number
+          epicId?: number
+          attempts?: number
+          projectId?: number | null
+        } = {}
+      ) =>
+        raw.run(
+          `INSERT INTO tasks (title, reporter, status, priority, assignee, attempts, depends_on, is_epic, epic_id, project_id, lease_expires_at, completed_at, version, created_at, updated_at)
+           VALUES (?, 'dev', ?, 'p2', ?, ?, '[]', ?, ?, ?, ?, ?, 1, ?, ?)`,
+          [
+            title,
+            status,
+            fields.assignee ?? null,
+            fields.attempts ?? 0,
+            fields.isEpic ?? 0,
+            fields.epicId ?? null,
+            fields.projectId === undefined ? projectId : fields.projectId,
+            fields.lease ?? null,
+            fields.completedAt ?? null,
+            SEED_TIME,
+            SEED_TIME
+          ]
+        )
+      const epicId = Number(seedTask('epic', 'open', { isEpic: 1 }).lastInsertRowid)
+      seedTask('queued', 'queued')
+      seedTask('in-progress', 'in_progress', { assignee: 'developer', lease: FUTURE_LEASE })
+      seedTask('review', 'review')
+      seedTask('blocked', 'blocked')
+      seedTask('done', 'done', { completedAt: SEED_TIME })
+      seedTask('failed', 'failed', { attempts: 3 })
+      seedTask('canceled', 'canceled', { completedAt: SEED_TIME })
+      seedTask('subtask', 'queued', { epicId })
+      seedTask('no-project', 'queued', { projectId: null })
+      raw.run('INSERT INTO comments (task_id, agent, content, created_at) VALUES (?, ?, ?, ?)', [
+        epicId,
+        'dev',
+        'note',
+        SEED_TIME
+      ])
+      raw.run('INSERT INTO audit_log (task_id, agent, action, created_at) VALUES (?, ?, ?, ?)', [
+        epicId,
+        'dev',
+        'create',
+        SEED_TIME
+      ])
+    })
+    build()
+    raw.close()
+  }
+
+  const snapshot = (db: Database) => ({
+    tasks: db.query('SELECT * FROM tasks ORDER BY id').all(),
+    comments: db.query('SELECT * FROM comments ORDER BY id').all(),
+    audit: db.query('SELECT * FROM audit_log ORDER BY id').all(),
+    projects: db.query('SELECT * FROM projects ORDER BY id').all()
+  })
+
+  const versionOf = (db: Database): number =>
+    (db.query('SELECT version FROM schema_version LIMIT 1').get() as { version: number }).version
+
+  test('v33 -> current drops exactly the three dead indexes and keeps the live ones', () => {
+    const path = makeTempDbPath('schema-v33-indexes')
+    try {
+      buildV33Db(path)
+      const before = new Database(path)
+      const beforeIndexes = indexNames(before)
+      for (const name of DEAD_INDEXES) expect(beforeIndexes).toContain(name)
+      for (const name of LIVE_INDEXES) expect(beforeIndexes).toContain(name)
+      before.close()
+
+      const upgraded = openDatabase(path)
+      const afterIndexes = indexNames(upgraded)
+      const reachedVersion = versionOf(upgraded)
+      upgraded.close()
+
+      expect(beforeIndexes.filter((name) => !afterIndexes.includes(name))).toEqual(DEAD_INDEXES)
+      expect(afterIndexes.filter((name) => !beforeIndexes.includes(name))).toEqual([])
+      for (const name of DEAD_INDEXES) expect(afterIndexes).not.toContain(name)
+      for (const name of LIVE_INDEXES) expect(afterIndexes).toContain(name)
+      expect(reachedVersion).toBe(36)
+    } finally {
+      removeTempDb(path)
+    }
+  })
+
+  test('the upgrade preserves every task, comment, audit and project row', () => {
+    const path = makeTempDbPath('schema-v33-rows')
+    try {
+      buildV33Db(path)
+      const before = new Database(path)
+      const beforeState = snapshot(before)
+      expect((beforeState.tasks as any[]).length).toBe(10)
+      before.close()
+
+      const upgraded = openDatabase(path)
+      expect(versionOf(upgraded)).toBe(36)
+      const afterState = snapshot(upgraded)
+      upgraded.close()
+
+      expect(afterState).toEqual(beforeState)
+      expect((afterState.tasks as any[]).map((t) => t.status)).toEqual([
+        'open',
+        'queued',
+        'in_progress',
+        'review',
+        'blocked',
+        'done',
+        'failed',
+        'canceled',
+        'queued',
+        'queued'
+      ])
+    } finally {
+      removeTempDb(path)
+    }
+  })
+
+  test('a v33 DB already missing a dead index upgrades without error (DROP IF EXISTS)', () => {
+    const path = makeTempDbPath('schema-v33-partial')
+    try {
+      buildV33Db(path)
+      const raw = new Database(path)
+      raw.run('DROP INDEX idx_tasks_assignee_status')
+      raw.close()
+
+      const upgraded = openDatabase(path)
+      expect(versionOf(upgraded)).toBe(36)
+      const afterIndexes = indexNames(upgraded)
+      upgraded.close()
+
+      for (const name of DEAD_INDEXES) expect(afterIndexes).not.toContain(name)
+      for (const name of LIVE_INDEXES) expect(afterIndexes).toContain(name)
+    } finally {
+      removeTempDb(path)
+    }
+  })
+
+  test('a fresh DB reaches the same final index set as an upgraded one', () => {
+    const upgradedPath = makeTempDbPath('schema-v33-compare')
+    const freshPath = makeTempDbPath('schema-fresh-indexes')
+    try {
+      buildV33Db(upgradedPath)
+      const upgraded = openDatabase(upgradedPath)
+      const upgradedIndexes = indexNames(upgraded)
+      upgraded.close()
+
+      const fresh = openDatabase(freshPath)
+      expect(versionOf(fresh)).toBe(36)
+      const freshIndexes = indexNames(fresh)
+      fresh.close()
+
+      expect(upgradedIndexes).toEqual(freshIndexes)
+      for (const name of DEAD_INDEXES) expect(freshIndexes).not.toContain(name)
+    } finally {
+      removeTempDb(upgradedPath)
+      removeTempDb(freshPath)
+    }
+  })
+
+  test('the dead-index drops are the final three appended statements (append-only pin)', () => {
+    expect(MIGRATIONS.length).toBe(36)
+    expect(MIGRATIONS.slice(-3)).toEqual([
+      'DROP INDEX IF EXISTS idx_tasks_status_priority',
+      'DROP INDEX IF EXISTS idx_tasks_assignee_status',
+      'DROP INDEX IF EXISTS idx_tasks_created_at_id'
+    ])
+  })
+})
