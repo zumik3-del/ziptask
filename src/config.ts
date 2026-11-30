@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { localhostAllowedHostnames, localhostAllowedOrigins } from '@modelcontextprotocol/server'
 import { z } from 'zod/v4'
 import {
   DEFAULT_DB_PATH,
@@ -31,7 +32,13 @@ export const DEFAULTS = Object.freeze({
   maxAttempts: DEFAULT_MAX_ATTEMPTS,
   reapCooldownSec: DEFAULT_REAP_COOLDOWN_SEC,
   autoClaimCeiling: DEFAULT_AUTO_CLAIM_CEILING,
-  http: { maxSessions: DEFAULT_HTTP_MAX_SESSIONS, sessionTtlMs: DEFAULT_HTTP_SESSION_TTL_MS },
+  http: {
+    maxSessions: DEFAULT_HTTP_MAX_SESSIONS,
+    sessionTtlMs: DEFAULT_HTTP_SESSION_TTL_MS,
+    allowedHosts: [] as string[],
+    allowedOrigins: [] as string[],
+    allowNonLoopbackBind: false
+  },
   defaults: {
     priority: DEFAULT_PRIORITY,
     reporter: DEFAULT_REPORTER,
@@ -48,14 +55,17 @@ const partialGroup = <T extends z.ZodRawShape>(shape: T) => z.object(shape).part
 const LEAF = {
   dbPath: z.string(),
   host: z.string(),
-  port: z.number().int().nonnegative(),
+  port: z.number().int().nonnegative().max(65535),
   leaseTtlMin: z.number().int().positive().max(MAX_LEASE_TTL_MIN),
   maxAttempts: z.number().int().positive(),
   reapCooldownSec: z.number().int().positive(),
   autoClaimCeiling: z.number().int().positive(),
   http: {
     maxSessions: z.number().int().positive(),
-    sessionTtlMs: z.number().int().positive()
+    sessionTtlMs: z.number().int().positive(),
+    allowedHosts: z.array(z.string()).transform(normalizeAllowedHosts),
+    allowedOrigins: z.array(z.string()).transform(normalizeAllowedOrigins),
+    allowNonLoopbackBind: z.boolean()
   },
   defaults: {
     reporter: z.string(),
@@ -98,7 +108,7 @@ const CompleteSettingsSchema = z.object({
 
 export type Settings = z.infer<typeof CompleteSettingsSchema>
 
-export type EnvType = 'string' | 'int' | 'bool'
+export type EnvType = 'string' | 'int' | 'bool' | 'list'
 
 export interface EnvMapping {
   env: string
@@ -116,6 +126,13 @@ export const ENV_MAPPINGS: EnvMapping[] = [
   { env: 'ZIPTASK_AUTO_CLAIM_CEILING', path: 'autoClaimCeiling', type: 'int' },
   { env: 'ZIPTASK_HTTP_MAX_SESSIONS', path: 'http.maxSessions', type: 'int' },
   { env: 'ZIPTASK_HTTP_SESSION_TTL_MS', path: 'http.sessionTtlMs', type: 'int' },
+  { env: 'ZIPTASK_HTTP_ALLOWED_HOSTS', path: 'http.allowedHosts', type: 'list' },
+  { env: 'ZIPTASK_HTTP_ALLOWED_ORIGINS', path: 'http.allowedOrigins', type: 'list' },
+  {
+    env: 'ZIPTASK_HTTP_ALLOW_NON_LOOPBACK_BIND',
+    path: 'http.allowNonLoopbackBind',
+    type: 'bool'
+  },
   { env: 'ZIPTASK_DEFAULTS_PRIORITY', path: 'defaults.priority', type: 'string' },
   { env: 'ZIPTASK_DEFAULTS_REPORTER', path: 'defaults.reporter', type: 'string' },
   { env: 'ZIPTASK_DEFAULTS_LIST_LIMIT', path: 'defaults.listLimit', type: 'int' },
@@ -127,7 +144,7 @@ export const ENV_MAPPINGS: EnvMapping[] = [
 
 const INT_VALUE_PATTERN = /^\d+$/
 
-function parseValue(raw: string, type: EnvType): string | number | boolean | undefined {
+function parseValue(raw: string, type: EnvType): string | number | boolean | string[] | undefined {
   switch (type) {
     case 'string':
       return raw
@@ -137,6 +154,11 @@ function parseValue(raw: string, type: EnvType): string | number | boolean | und
       const value = raw.toLowerCase()
       return value === 'true' ? true : value === 'false' ? false : undefined
     }
+    case 'list':
+      return raw
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0)
   }
 }
 
@@ -225,6 +247,77 @@ export function isLoopbackHost(host: string): boolean {
     normalized === 'localhost' ||
     normalized === '::1' ||
     normalized === '[::1]'
+  )
+}
+
+const SCHEME_WILDCARD = /^([a-z][a-z0-9+.-]*):\/\/\*$/
+
+function normalizeHostEntry(entry: string): string | null {
+  const value = entry.trim().toLowerCase()
+  if (value === '' || value === '*') return null
+  try {
+    return new URL(`http://${value}`).hostname
+  } catch {
+    return value
+  }
+}
+
+function normalizeOriginEntry(entry: string): string | null {
+  const value = entry.trim().toLowerCase()
+  if (value === '' || value === '*') return null
+  const wildcard = SCHEME_WILDCARD.exec(value)
+  if (wildcard) {
+    return wildcard[1] === 'http' || wildcard[1] === 'https' ? null : value
+  }
+  try {
+    const hostname = new URL(value.includes('://') ? value : `http://${value}`).hostname
+    return hostname === '' ? null : hostname
+  } catch {
+    return value
+  }
+}
+
+function normalizeEntries(
+  entries: string[],
+  normalize: (entry: string) => string | null
+): string[] {
+  const normalized: string[] = []
+  for (const entry of entries) {
+    const value = normalize(entry)
+    if (value !== null && !normalized.includes(value)) normalized.push(value)
+  }
+  return normalized
+}
+
+export function normalizeAllowedHosts(entries: string[]): string[] {
+  return normalizeEntries(entries, normalizeHostEntry)
+}
+
+export function normalizeAllowedOrigins(entries: string[]): string[] {
+  return normalizeEntries(entries, normalizeOriginEntry)
+}
+
+export function resolveAllowedHosts(configured: string[]): string[] {
+  return normalizeEntries([...localhostAllowedHostnames(), ...configured], normalizeHostEntry)
+}
+
+export function resolveAllowedOrigins(configured: string[]): string[] {
+  return normalizeEntries([...localhostAllowedOrigins(), ...configured], normalizeOriginEntry)
+}
+
+// A non-loopback bind is refused until the operator either lists the client-facing hostnames or
+// explicitly acknowledges that the bind does not widen the loopback-only allowlist.
+export function nonLoopbackBindRefusal(
+  host: string,
+  allowedHosts: string[],
+  allowNonLoopbackBind: boolean
+): string | null {
+  if (isLoopbackHost(host) || allowNonLoopbackBind) return null
+  if (normalizeAllowedHosts(allowedHosts).length > 0) return null
+  return (
+    `refusing to bind non-loopback host '${host}': set http.allowedHosts ` +
+    `(e.g. ["${host}"]) or http.allowNonLoopbackBind: true ` +
+    '(env ZIPTASK_HTTP_ALLOWED_HOSTS / ZIPTASK_HTTP_ALLOW_NON_LOOPBACK_BIND)'
   )
 }
 

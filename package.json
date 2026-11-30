@@ -12,12 +12,10 @@
     "build:bin": "bun run scripts/build.ts",
     "test": "bun test",
     "check:boundaries": "bun run scripts/check-boundaries.ts",
-    "format": "biome format --write src/ scripts/",
+    "format": "biome format --write src/ scripts/ deploy/",
     "lint": "bunx biome check src/ scripts/ deploy/"
   },
   "dependencies": {
-    "@modelcontextprotocol/client": "^2.4.0",
-    "@modelcontextprotocol/core": "^2.4.0",
     "@modelcontextprotocol/server": "^2.4.0",
     "zod": "^4.6.7"
   },
@@ -25,6 +23,7 @@
     "@biomejs/biome": "^2.6.6",
     "@commitlint/cli": "^21.2.4",
     "@commitlint/config-conventional": "^21.2.4",
+    "@modelcontextprotocol/client": "^2.4.0",
     "@types/bun": "^1.4.4",
     "typescript": "^7.0.2"
   }

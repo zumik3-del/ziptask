@@ -1,4 +1,10 @@
-import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server'
+import {
+  WebStandardStreamableHTTPServerTransport,
+  hostHeaderValidationResponse,
+  originValidationResponse,
+  validateHostHeader,
+  validateOriginHeader
+} from '@modelcontextprotocol/server'
 import type { EventStore } from '@modelcontextprotocol/server'
 import { readRequestBody, createMcpHandler, isLegacyRequest } from '@modelcontextprotocol/server'
 import type { JSONRPCMessage } from '@modelcontextprotocol/server'
@@ -9,7 +15,7 @@ import type { Task, TaskPriority, TaskStatus } from './core/tasks'
 import type { SvcError } from './core/types'
 import { createMcpServer } from './mcp/server'
 import type { Logger } from './logger'
-import { isLoopbackHost } from './config'
+import { nonLoopbackBindRefusal, resolveAllowedHosts, resolveAllowedOrigins } from './config'
 import { createLogger, normalizeError } from './logger'
 import { VERSION } from './version'
 import { SessionRegistry, type Session } from './session-registry'
@@ -26,19 +32,15 @@ export const SSE_KEEPALIVE_MS = 10_000
 export const HTTP_IDLE_TIMEOUT_SEC = 60
 export const MAX_EVENT_STORE_EVENTS = 1000
 
-export const CORS_ALLOW_ORIGIN = '*'
 export const CORS_ALLOW_METHODS = 'GET, OPTIONS'
 export const CORS_ALLOW_HEADERS = 'Content-Type'
 
-const CORS_HEADERS: Record<string, string> = {
-  'Access-Control-Allow-Origin': CORS_ALLOW_ORIGIN,
-  'Access-Control-Allow-Methods': CORS_ALLOW_METHODS,
-  'Access-Control-Allow-Headers': CORS_ALLOW_HEADERS
-}
-
-export function withCors(response: Response): Response {
+export function withCors(response: Response, origin: string | null): Response {
   const headers = new Headers(response.headers)
-  for (const [name, value] of Object.entries(CORS_HEADERS)) headers.set(name, value)
+  headers.set('Vary', 'Origin')
+  if (origin !== null) headers.set('Access-Control-Allow-Origin', origin)
+  headers.set('Access-Control-Allow-Methods', CORS_ALLOW_METHODS)
+  headers.set('Access-Control-Allow-Headers', CORS_ALLOW_HEADERS)
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -137,6 +139,9 @@ export interface StartHttpOptions {
   dbPath?: string
   maxSessions?: number
   sessionTtlMs?: number
+  allowedHosts?: string[]
+  allowedOrigins?: string[]
+  allowNonLoopbackBind?: boolean
   logger?: Logger
   onShutdown?: () => void
 }
@@ -266,6 +271,60 @@ function handleTaskView(svc: TaskService, pathname: string): Response {
 
 export { isLoopbackHost } from './config'
 
+const FORBIDDEN_INVALID_HOST = { error: 'FORBIDDEN: invalid host' }
+const FORBIDDEN_INVALID_ORIGIN = { error: 'FORBIDDEN: invalid origin' }
+const LOGGED_HEADER_VALUE_MAX = 200
+
+function truncateLoggedValue(value: string | null): string {
+  if (value === null) return ''
+  return value.length > LOGGED_HEADER_VALUE_MAX
+    ? `${value.slice(0, LOGGED_HEADER_VALUE_MAX)}…`
+    : value
+}
+
+// The guard must run before req.url is parsed — its authority comes from the attacker-controlled
+// Host header — so the /mcp response shape is decided from the raw URL string instead.
+function requestsMcp(rawUrl: string): boolean {
+  const schemeEnd = rawUrl.indexOf('://')
+  const pathStart = schemeEnd === -1 ? 0 : rawUrl.indexOf('/', schemeEnd + 3)
+  if (pathStart === -1) return false
+  return rawUrl.slice(pathStart).split(/[?#]/, 1)[0] === '/mcp'
+}
+
+function originOf(req: Request): string | null {
+  const origin = req.headers.get('origin')
+  return origin === null || origin === '' ? null : origin
+}
+
+// Transport-level guard: it runs before req.url is parsed and before any route reads a body or
+// touches the session registry, so a rejected request consumes neither a session slot nor a
+// reservation. Host is checked before Origin.
+function transportRejection(
+  req: Request,
+  allowedHosts: string[],
+  allowedOrigins: string[],
+  logger: Logger
+): Response | undefined {
+  const isMcp = requestsMcp(req.url)
+  const host = validateHostHeader(req.headers.get('host'), allowedHosts)
+  if (!host.ok) {
+    logger.warn('http request rejected: invalid host', {
+      host: truncateLoggedValue(req.headers.get('host'))
+    })
+    const sdkResponse = isMcp ? hostHeaderValidationResponse(req, allowedHosts) : undefined
+    return sdkResponse ?? Response.json(FORBIDDEN_INVALID_HOST, { status: 403 })
+  }
+  const origin = validateOriginHeader(req.headers.get('origin'), allowedOrigins)
+  if (!origin.ok) {
+    logger.warn('http request rejected: invalid origin', {
+      origin: truncateLoggedValue(req.headers.get('origin'))
+    })
+    const sdkResponse = isMcp ? originValidationResponse(req, allowedOrigins) : undefined
+    return sdkResponse ?? Response.json(FORBIDDEN_INVALID_ORIGIN, { status: 403 })
+  }
+  return undefined
+}
+
 export function startHttp(opts: StartHttpOptions) {
   const {
     svc,
@@ -274,13 +333,17 @@ export function startHttp(opts: StartHttpOptions) {
     dbPath,
     maxSessions = DEFAULT_HTTP_MAX_SESSIONS,
     sessionTtlMs = DEFAULT_HTTP_SESSION_TTL_MS,
+    allowedHosts = [],
+    allowedOrigins = [],
+    allowNonLoopbackBind = false,
     logger,
     onShutdown
   } = opts
   const svcLogger = logger ?? createLogger('http', 'off')
-  if (!isLoopbackHost(host)) {
-    svcLogger.warn('listening on non-loopback host; HTTP has no authentication by design', { host })
-  }
+  const bindRefusal = nonLoopbackBindRefusal(host, allowedHosts, allowNonLoopbackBind)
+  if (bindRefusal) throw new Error(bindRefusal)
+  const hostAllowlist = resolveAllowedHosts(allowedHosts)
+  const originAllowlist = resolveAllowedOrigins(allowedOrigins)
   const registry = new SessionRegistry({ logger: svcLogger, maxSessions, sessionTtlMs })
   const modernHandler = createMcpHandler((_ctx) => createMcpServer(svc), {
     legacy: 'reject',
@@ -295,7 +358,11 @@ export function startHttp(opts: StartHttpOptions) {
     idleTimeout: HTTP_IDLE_TIMEOUT_SEC,
     async fetch(req) {
       try {
+        const rejected = transportRejection(req, hostAllowlist, originAllowlist, svcLogger)
+        if (rejected) return rejected
+
         const url = new URL(req.url)
+        const corsOrigin = originOf(req)
 
         if (url.pathname === '/health' && req.method === 'GET') {
           return Response.json({ ok: true, version: VERSION })
@@ -303,15 +370,15 @@ export function startHttp(opts: StartHttpOptions) {
 
         if (url.pathname.startsWith('/api/')) {
           if (req.method === 'OPTIONS') {
-            return new Response(null, { status: 204, headers: CORS_HEADERS })
+            return withCors(new Response(null, { status: 204 }), corsOrigin)
           }
           if (req.method === 'GET' && url.pathname === '/api/tasks') {
-            return withCors(handleTaskList(svc, url))
+            return withCors(handleTaskList(svc, url), corsOrigin)
           }
           if (req.method === 'GET' && url.pathname.startsWith('/api/task/')) {
-            return withCors(handleTaskView(svc, url.pathname))
+            return withCors(handleTaskView(svc, url.pathname), corsOrigin)
           }
-          return new Response('Not Found', { status: 404, headers: CORS_HEADERS })
+          return withCors(new Response('Not Found', { status: 404 }), corsOrigin)
         }
 
         if (url.pathname !== '/mcp') {
