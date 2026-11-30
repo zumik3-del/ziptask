@@ -36,7 +36,8 @@ import {
   claimEligibilityError,
   epicNotClaimableError,
   epicTargetChangedError,
-  epicPromotionRaceError
+  epicPromotionRaceError,
+  epicChildrenOpenError
 } from './guards'
 import { agentError, textError } from './validation'
 import { MINUTE_MS } from '../defaults'
@@ -385,6 +386,14 @@ export class TaskLifecycleService {
 
     return this.store.transaction((): SvcResult<UpdateStatusData> => {
       const expectedVersion = args.version ?? task.version
+      // Re-checked inside the IMMEDIATE transaction: a concurrent create_task may attach a child
+      // after the up-front guard's count and before this write, and the child insert commits on its
+      // own connection. The re-check runs before any write, so a refusal leaves status, version and
+      // audit untouched.
+      if (task.is_epic && TERMINAL_STATUSES.includes(args.status)) {
+        const open = this.store.nonTerminalChildCount(args.id)
+        if (open > 0) return fail(epicChildrenOpenError(open))
+      }
       const changes = this.store.transitionStatus(args.id, expectedVersion, write, now)
       if (changes !== 1) return fail('CONFLICT', 'concurrent modification')
       const updated = this.store.getTaskRow(args.id)
