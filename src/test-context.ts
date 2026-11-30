@@ -204,6 +204,20 @@ export type TestServer = {
   stop: () => void
 }
 
+function startOrDiscard(
+  httpOpts: StartHttpOptions,
+  db: Database,
+  dbPath: string
+): ReturnType<typeof startHttp> {
+  try {
+    return startHttp(httpOpts)
+  } catch (error) {
+    db.close()
+    removeTempDb(dbPath)
+    throw error
+  }
+}
+
 export function startTestServer(opts: TestServerOpts = {}): TestServer {
   const dbPath = makeTempDbPath(opts.tag ?? 'server-test')
   writeFileSync(dbPath, templateDbBytes())
@@ -222,7 +236,7 @@ export function startTestServer(opts: TestServerOpts = {}): TestServer {
   }
   if (opts.sessionTtlMs !== undefined) httpOpts.sessionTtlMs = opts.sessionTtlMs
   if (opts.maxSessions !== undefined) httpOpts.maxSessions = opts.maxSessions
-  const server = startHttp(httpOpts)
+  const server = startOrDiscard(httpOpts, db, dbPath)
   let stopped = false
   return {
     db,
