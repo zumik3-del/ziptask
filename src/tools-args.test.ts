@@ -1,5 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test'
 import type { Database } from 'bun:sqlite'
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client'
+import type { McpServer } from '@modelcontextprotocol/server'
 import { TaskRepo } from './db/repo'
 import { monotonicNowMs } from './core/tasks'
 import { TaskService } from './core/service'
@@ -12,7 +14,9 @@ import {
   handleListQueue
 } from './mcp/task-tools'
 import { handleAddComment, handleGetTimeline } from './mcp/comment-tools'
-import { createTestDb, closeTestDb, getTaskRow, json, text } from './test-context'
+import { createMcpServer } from './mcp/server'
+import { registerTool, READ_ONLY_ANNOTATIONS, TASK_ID, textResult } from './mcp/common'
+import { createTestDb, closeTestDb, getTaskRow, json, text, textOf } from './test-context'
 
 let db: Database
 let repo: TaskRepo
@@ -378,5 +382,134 @@ describe('renew / reset_attempts argument contract (F2 #1065 + F3 #1066)', () =>
     expect(text(res)).toBe(
       'INVALID: unknown argument extra_key on update_status (accepted: agent, comment, id, renew, reset_attempts, status, version)'
     )
+  })
+})
+
+describe('the single unknown-argument guard (#2763)', () => {
+  // The guard lives in each handler, so a direct call is guarded too and one call runs it once;
+  // the registration seam only keeps the catchall pass-through. These tests read the wire payload
+  // and the seam separately, so a guard re-added to the seam (run never reached, guard executed
+  // before the handler) is caught even while the refusal text stays correct.
+  const ADVERTISED_TOOLS = [
+    'add_comment',
+    'claim_task',
+    'create_project',
+    'create_task',
+    'delete_project',
+    'get_task',
+    'get_template',
+    'get_timeline',
+    'list_projects',
+    'list_queue',
+    'list_tasks',
+    'update_project',
+    'update_status',
+    'update_task'
+  ]
+
+  let server: McpServer
+  let client: Client
+  beforeEach(async () => {
+    server = createMcpServer(svc)
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    client = new Client({ name: 'tools-args-test', version: '1.0.0' })
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+  })
+  afterEach(async () => {
+    await client.close()
+    await server.close()
+  })
+
+  // One complete, schema-valid argument set per tool: the refusal path needs a call that passes
+  // input validation, and the reach-the-handler path reuses the same sets.
+  function knownCalls(): Record<string, () => Record<string, unknown>> {
+    return {
+      add_comment: () => ({ id: createTask('Known add_comment'), agent: 'dev', content: 'hi' }),
+      claim_task: () => {
+        createTask('Known claim_task')
+        return { project: 'test' }
+      },
+      create_project: () => ({ slug: 'second', folder_path: '/tmp/opencode/second' }),
+      create_task: () => ({ title: 'Known create_task', reporter: 'dev', project: 'test' }),
+      delete_project: () => {
+        svc.projects.create({ slug: 'second', folder_path: '/tmp/opencode/second' })
+        return { project: 'second' }
+      },
+      get_task: () => ({ id: createTask('Known get_task') }),
+      get_template: () => ({ name: 'task' }),
+      get_timeline: () => ({ id: createTask('Known get_timeline') }),
+      list_projects: () => ({}),
+      list_queue: () => ({ project: 'test' }),
+      list_tasks: () => ({ project: 'test' }),
+      update_project: () => ({ project: 'test', folder_path: '/tmp/opencode/renamed' }),
+      update_status: () => {
+        const id = createTask('Known update_status')
+        handleClaimTask(svc, { agent: 'dev', task_id: id })
+        return { id, agent: 'dev', status: 'review' }
+      },
+      update_task: () => ({ id: createTask('Known update_task'), agent: 'dev', title: 'Renamed' })
+    }
+  }
+
+  test('every advertised tool refuses an unknown argument once, with its own allowlist', async () => {
+    const tools = (await client.listTools()).tools
+    expect(tools.map((tool) => tool.name).sort()).toEqual(ADVERTISED_TOOLS)
+
+    const known = knownCalls()
+    for (const tool of tools) {
+      const properties = (tool.inputSchema as { properties?: Record<string, unknown> } | undefined)
+        ?.properties
+      const accepted = Object.keys(properties ?? {}).sort()
+      const res: any = await client.callTool({
+        name: tool.name,
+        arguments: { ...known[tool.name]!(), zzz_unknown: 1 }
+      })
+      expect(res.isError, tool.name).toBe(true)
+      expect(textOf(res), tool.name).toBe(
+        `INVALID: unknown argument zzz_unknown on ${tool.name} (accepted: ${accepted.join(', ')})`
+      )
+    }
+  })
+
+  test('the registration seam passes the unknown argument through: the handler runs exactly once', async () => {
+    const registrations: Array<{ name: string; schema: any; callback: (args: any) => any }> = []
+    const fakeServer = {
+      registerTool: (name: string, config: any, callback: (args: any) => any) => {
+        registrations.push({ name, schema: config.inputSchema, callback })
+      }
+    } as unknown as McpServer
+
+    let runs = 0
+    registerTool(fakeServer, svc, {
+      name: 'probe_tool',
+      description: 'probe',
+      annotations: READ_ONLY_ANNOTATIONS,
+      shape: { id: TASK_ID },
+      run: () => {
+        runs += 1
+        return textResult('reached the handler')
+      }
+    })
+
+    const registration = registrations[0]!
+    expect(registration.name).toBe('probe_tool')
+    const result = await registration.callback({ id: 1, zzz_unknown: 1 })
+    expect(result).toEqual(textResult('reached the handler'))
+    expect(runs).toBe(1)
+    expect(registration.schema.parse({ id: 1, zzz_unknown: 1 })).toEqual({
+      id: 1,
+      zzz_unknown: 1
+    })
+  })
+
+  test('a known call on every advertised tool reaches its handler', async () => {
+    const known = knownCalls()
+    expect(Object.keys(known).sort()).toEqual(ADVERTISED_TOOLS)
+
+    for (const [tool, args] of Object.entries(known)) {
+      const res: any = await client.callTool({ name: tool, arguments: args() })
+      expect(res.isError, `${tool}: ${textOf(res)}`).toBeUndefined()
+    }
   })
 })

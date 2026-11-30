@@ -214,7 +214,7 @@ describe('projects: fresh DB and migration v4 -> v5 (ADR D1)', () => {
       FROZEN_V4_PREFIX_SHA256
     )
     expect(MIGRATIONS.length).toBeGreaterThan(V4_STATEMENT_COUNT)
-    expect(MIGRATIONS.length).toBe(32)
+    expect(MIGRATIONS.length).toBe(36)
   })
 })
 

@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented in the [GitHub Releases](https://github.com/zumik3-del/ziptask/releases).
 
+## v0.10.0
+
+A transport guard fronts HTTP: `Host` before `Origin`, both against the loopback set plus `http.allowedHosts`/`http.allowedOrigins` (three new `ZIPTASK_HTTP_*` keys); `/api` echoes the validated `Origin` instead of `*`, `/mcp` keeps its JSON-RPC `403` bodies, and a non-loopback bind refuses to start unconfigured (breaking). `list_tasks` is index-backed again behind a new ordering index (p95 217 ms → 0.38 ms), the candidate scan reads only `id`+`depends_on` (p50 73 ms → 31 ms), and three dead indexes go on the v33 → v36 upgrade. Bootstrap serializes in one `IMMEDIATE` transaction, an epic close re-checks its children inside it, a configuration failure is one structured record, `sqlite.synchronous` is configurable with handles closed on a failed startup, and the sweeper runs `unref`'ed behind once-installed signal handlers. The MCP layer allowlists picked fields, guards unknown arguments once, budgets batch JSON at 4000 code points, bounds the port to 0–65535 and counts limits in code points. Tooling adds a single `.bun-version` pin, a CI coverage floor and `bun audit`, drops an unused core dependency, and passes one app-wide style and type sweep. See the [release notes](https://github.com/zumik3-del/ziptask/releases/tag/v0.10.0) for details.
+
 ## v0.9.2
 
 The status-write rules leave the storage lane: `transitionStatus` applies a core-computed `StatusWrite` and no longer branches on the target status, the reaper passes `completed_at`, and `insertTask` takes its status and `max_attempts` as inputs. Two guards stop enforcing the wrong thing — the reaped reads now advertise `idempotentHint`, and the `db/`→`core/` boundary check is an allowlist with fixture tests — while the payload budget becomes a 7000-character ceiling instead of a frozen measurement. `GET /api/task/:id` reports a failed comments read instead of answering an empty list, and the annotation matrix is documented. See the [release notes](https://github.com/zumik3-del/ziptask/releases/tag/v0.9.2) for details.

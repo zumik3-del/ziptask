@@ -13,6 +13,8 @@ import {
   MAX_TITLE_LENGTH
 } from './core/tasks'
 import { ok } from './core/result'
+import type { Task } from './core/tasks'
+import { DEFAULT_REPORTER } from './defaults'
 import type { Store, SvcResult } from './core/types'
 import { TaskRepo } from './db/repo'
 import { TaskService } from './core/service'
@@ -348,6 +350,73 @@ describe('auto-claim ceiling (#105)', () => {
     const freeId = createTaskRow({ title: 'Free', reporter: 'dev' })
     const res = handleClaimTask(svc, { agent: 'agent-1' })
     expect(json(res).id).toBe(freeId)
+  })
+})
+
+describe('auto-claim retry on a lost compare-and-swap (#2764)', () => {
+  test('a lost CAS on the first ready candidate claims the next one', () => {
+    const first = createTaskRow({ title: 'First', reporter: 'dev' })
+    const second = createTaskRow({ title: 'Second', reporter: 'dev' })
+    const origMarkClaimed = repo.markClaimed.bind(repo)
+    let attempts = 0
+    repo.markClaimed = (id, version, agent, leaseUntil, now) => {
+      attempts += 1
+      return attempts === 1 ? 0 : origMarkClaimed(id, version, agent, leaseUntil, now)
+    }
+
+    const res = handleClaimTask(svc, { agent: 'agent-1' })
+    expect(res.isError).toBeUndefined()
+    expect(json(res).id).toBe(second)
+    expect(attempts).toBe(2)
+    expect(getTaskRow(db, first).status).toBe('queued')
+    expect(getTaskRow(db, first).assignee).toBeNull()
+    expect(getTaskRow(db, second).assignee).toBe('agent-1')
+  })
+
+  test('every ready candidate losing the race answers CONFLICT after a bounded walk', () => {
+    const ids: number[] = []
+    for (let i = 0; i < 5; i++) ids.push(createTaskRow({ title: `Racer ${i}`, reporter: 'dev' }))
+    let attempts = 0
+    repo.markClaimed = () => {
+      attempts += 1
+      return 0
+    }
+
+    const res = handleClaimTask(svc, { agent: 'agent-1' })
+    expect(res.isError).toBe(true)
+    expect(text(res)).toBe('CONFLICT: version mismatch')
+    expect(attempts).toBe(3)
+    for (const id of ids) {
+      expect(getTaskRow(db, id).status).toBe('queued')
+      expect(getTaskRow(db, id).assignee).toBeNull()
+    }
+    const claims = db.query("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'claim'").get() as {
+      n: number
+    }
+    expect(claims.n).toBe(0)
+  })
+
+  test('an empty queue still answers EMPTY', () => {
+    const res = handleClaimTask(svc, { agent: 'agent-1' })
+    expect(res.isError).toBe(true)
+    expect(text(res)).toBe('EMPTY: no claimable tasks')
+  })
+
+  test('a named task is single-shot: one lost CAS answers CONFLICT with no fallback', () => {
+    const named = createTaskRow({ title: 'Named', reporter: 'dev' })
+    const other = createTaskRow({ title: 'Other', reporter: 'dev' })
+    let attempts = 0
+    repo.markClaimed = () => {
+      attempts += 1
+      return 0
+    }
+
+    const res = handleClaimTask(svc, { agent: 'agent-1', task_id: named })
+    expect(res.isError).toBe(true)
+    expect(text(res)).toBe('CONFLICT: version mismatch')
+    expect(attempts).toBe(1)
+    expect(getTaskRow(db, other).status).toBe('queued')
+    expect(getTaskRow(db, other).assignee).toBeNull()
   })
 })
 
@@ -783,6 +852,43 @@ describe('reporter/assignee length guards in createTask (#811)', () => {
     expect(text(res)).toBe(
       'INVALID: assignee is refused at creation: a task holds a lease only from in_progress'
     )
+  })
+})
+
+// #2764: the MCP schema accepts '' for reporter, so an explicitly blank name reaches the service.
+// Blank is not a name: the guard and the stored row resolve it to the configured default, so a
+// whitespace reporter never lands in a row and a too-long default is refused instead of stored.
+describe('a blank reporter resolves to the configured default (#2764)', () => {
+  const LONG_DEFAULT = 'a'.repeat(MAX_AGENT_LENGTH + 1)
+
+  test("reporter '' stores the default", () => {
+    const id = json(handleCreateTask(svc, { title: 'Blank', reporter: '' })).id
+    expect(getTaskRow(db, id).reporter).toBe(DEFAULT_REPORTER)
+  })
+
+  test('a whitespace-only reporter stores the default', () => {
+    const id = json(handleCreateTask(svc, { title: 'Spaces', reporter: '   ' })).id
+    expect(getTaskRow(db, id).reporter).toBe(DEFAULT_REPORTER)
+  })
+
+  test('an explicit reporter is stored unchanged', () => {
+    const id = json(handleCreateTask(svc, { title: 'Named', reporter: 'dev' })).id
+    expect(getTaskRow(db, id).reporter).toBe('dev')
+  })
+
+  test('the guard validates the resolved default, not the blank input', () => {
+    const configured = new TaskService(repo, { defaultReporter: LONG_DEFAULT, scope: 'test' })
+    const res = handleCreateTask(configured, { title: 'Blank', reporter: '' })
+    expect(res.isError).toBe(true)
+    expect(text(res)).toBe('INVALID: reporter too long')
+    const tasks = db.query('SELECT COUNT(*) AS n FROM tasks').get() as { n: number }
+    expect(tasks.n).toBe(0)
+  })
+
+  test('a long default never rejects an explicit reporter', () => {
+    const configured = new TaskService(repo, { defaultReporter: LONG_DEFAULT, scope: 'test' })
+    const id = json(handleCreateTask(configured, { title: 'Named', reporter: 'dev' })).id
+    expect(getTaskRow(db, id).reporter).toBe('dev')
   })
 })
 
@@ -1355,5 +1461,116 @@ describe('TaskService error contract after the hygiene refactor (#1445)', () => 
       ok: false,
       error: { code: 'NOT_FOUND', message: '' }
     })
+  })
+})
+
+// #2760: the candidate scan is now thin (id + depends_on) and the rows are hydrated in scan order.
+// The rewrite must not change what a caller sees: the queue order, the pipe line and the auto-pick
+// are pinned across a page boundary (CANDIDATES_PAGE_SIZE = 100), where a ready row sits in the
+// first page behind blocked rows and the rest follow in the second page.
+describe('queue parity across a candidate page boundary (#2760)', () => {
+  const BLOCKED_AT = '2026-01-01T00:00:00.000Z'
+  const READY_AT = '2026-01-01T00:00:01.000Z'
+
+  function seedAt(title: string, createdAt: string, dependsOn: number[] = []): number {
+    return repo.insertTask({
+      title,
+      description: null,
+      status: 'queued',
+      priority: 'p2',
+      reporter: 'dev',
+      depends_on: JSON.stringify(dependsOn),
+      now: createdAt,
+      maxAttempts: 3,
+      projectId: testProjectId(repo)
+    }).id
+  }
+
+  function seedQueue(): { mid: number; tail: number[] } {
+    let mid = 0
+    repo.transaction(() => {
+      for (let i = 1; i <= 105; i++) {
+        if (i === 50) mid = seedAt('ready-mid', BLOCKED_AT)
+        else seedAt(`blocked ${i}`, BLOCKED_AT, [999999])
+      }
+      return ok(undefined)
+    })
+    const tail = [
+      seedAt('ready-a', READY_AT),
+      seedAt('ready-b', READY_AT),
+      seedAt('ready-c', READY_AT)
+    ]
+    return { mid, tail }
+  }
+
+  test('list_queue yields the ready rows in scan order across two pages', () => {
+    const { mid, tail } = seedQueue()
+
+    expect(text(handleListQueue(svc, { limit: 10 })).split('\n')).toEqual([
+      `${mid}|p2|ready-mid`,
+      `${tail[0]}|p2|ready-a`,
+      `${tail[1]}|p2|ready-b`,
+      `${tail[2]}|p2|ready-c`
+    ])
+  })
+
+  test('a limit smaller than the ready set stops the scan on the page that fills it', () => {
+    const { mid, tail } = seedQueue()
+
+    expect(repo.queuedCandidates(100, testProjectId(repo), 0).map((row) => row.id)).toContain(mid)
+    expect(text(handleListQueue(svc, { limit: 2 })).split('\n')).toEqual([
+      `${mid}|p2|ready-mid`,
+      `${tail[0]}|p2|ready-a`
+    ])
+  })
+
+  test('claim_task auto-picks the same head the hydrated queue yields', () => {
+    const { mid } = seedQueue()
+
+    const claim = json(handleClaimTask(svc, { agent: 'agent-1' }))
+
+    expect(claim.id).toBe(mid)
+    expect(claim.version).toBe(2)
+    expect(claim.lease_ttl_min).toBe(15)
+    expect(getTaskRow(db, mid).status).toBe('in_progress')
+  })
+})
+
+// #2775: a hydration miss is what a competing writer on the same DB produces - the row is scanned,
+// then gone before batchTasks runs. The service seam must still fill the requested limit.
+describe('queue hydration miss (#2775)', () => {
+  class RepoWithRacingDelete extends TaskRepo {
+    private raced = false
+
+    constructor(
+      db: Database,
+      private readonly victim: number
+    ) {
+      super(db)
+    }
+
+    override batchTasks(ids: number[]): Map<number, Task | null> {
+      if (!this.raced && ids.includes(this.victim)) {
+        this.raced = true
+        this.deleteTask(this.victim)
+      }
+      return super.batchTasks(ids)
+    }
+  }
+
+  test('list_queue fills the limit when the first scanned id is deleted before hydration', () => {
+    const victim = insertTaskRow(repo, { title: 'vanishing', reporter: 'dev' })
+    const second = insertTaskRow(repo, { title: 'second', reporter: 'dev' })
+    const third = insertTaskRow(repo, { title: 'third', reporter: 'dev' })
+    const racingSvc = new TaskService(new RepoWithRacingDelete(db, victim), {
+      leaseTtlMin: 15,
+      scope: 'test'
+    })
+
+    expect(text(handleListQueue(racingSvc, { limit: 2 })).split('\n')).toEqual([
+      `${second}|p2|second`,
+      `${third}|p2|third`
+    ])
+    expect(getTaskRow(db, victim)).toBeNull()
   })
 })

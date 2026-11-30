@@ -14,7 +14,14 @@ import {
 } from './tasks'
 import type { CreateTaskArgs, TaskStore, SvcError, UpdateStatusArgs, UpdateTaskArgs } from './types'
 import { parseDeps, depsSatisfied, collapseDeps } from './deps'
-import { requiredError, tooLongError, optionalFieldError, epicError, textError } from './validation'
+import {
+  requiredError,
+  tooLongError,
+  optionalFieldError,
+  epicError,
+  textError,
+  reporterOrDefault
+} from './validation'
 import { RESERVED_PROJECT_SLUG } from './project-slug'
 
 type GuardStore = Pick<
@@ -132,7 +139,7 @@ export function createTaskGuard(args: CreateTaskInput, store: GuardStore): SvcEr
     requiredError(args.title, 'title') ?? tooLongError(args.title, MAX_TITLE_LENGTH, 'title')
   if (titleErr) return titleErr
   const reporterErr = tooLongError(
-    args.reporter ?? args.defaultReporter,
+    reporterOrDefault(args.reporter, args.defaultReporter),
     MAX_AGENT_LENGTH,
     'reporter'
   )
@@ -195,6 +202,13 @@ export function epicTargetChangedError(
   return epicTargetRefusal(target, project) ? epicPromotionRaceError(epicId) : null
 }
 
+// The CHILDREN close-guard, in one place. The up-front guard answers the fast path; the in-transaction
+// re-check in _applyTransition answers the multi-process race (a child attached after the guard count,
+// before the write), so the two copies cannot drift apart.
+export function epicChildrenOpenError(open: number): SvcError {
+  return { code: 'CHILDREN', message: `${open} sub-tasks not terminal` }
+}
+
 export function updateStatusGuard(
   args: UpdateStatusArgs,
   task: Task,
@@ -255,7 +269,7 @@ export function updateStatusGuard(
   }
   if (task.is_epic && TERMINAL_STATUSES.includes(args.status)) {
     const open = store.nonTerminalChildCount(args.id)
-    if (open > 0) return { code: 'CHILDREN', message: `${open} sub-tasks not terminal` }
+    if (open > 0) return epicChildrenOpenError(open)
   }
   return null
 }

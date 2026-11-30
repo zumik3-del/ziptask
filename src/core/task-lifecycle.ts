@@ -34,7 +34,7 @@ import type {
   UpdateTaskField,
   UpdateTaskPatch
 } from './types'
-import { createsCycle, collapseDeps } from './deps'
+import { createsCycleBatched, collapseDeps } from './deps'
 import { readyCandidates } from './candidates'
 import { ok, fail } from './result'
 import { LeaseReaper } from './reaper'
@@ -46,11 +46,16 @@ import {
   claimEligibilityError,
   epicNotClaimableError,
   epicTargetChangedError,
-  epicPromotionRaceError
+  epicPromotionRaceError,
+  epicChildrenOpenError
 } from './guards'
-import { agentError, textError } from './validation'
+import { agentError, textError, reporterOrDefault } from './validation'
 import type { ProjectService } from './project-service'
 import type { ResolvedOptions } from './service'
+
+// A lost compare-and-swap on auto-pick is a concurrency race, not the caller's mistake: the claim
+// walks this many ready candidates before reporting CONFLICT. A single named task is never retried.
+const AUTO_CLAIM_RETRY_LIMIT = 3
 
 const CYCLE_MESSAGE = 'dependency graph contains a cycle'
 const CONCURRENT_MODIFICATION_MESSAGE = 'concurrent modification'
@@ -92,6 +97,13 @@ export class TaskLifecycleService {
     return this._isoFromNow(ttlMin * MINUTE_MS)
   }
 
+  private _depsOfMany(ids: number[]): Map<number, string | null> {
+    const batch = this.store.batchTasks(ids)
+    const deps = new Map<number, string | null>()
+    for (const id of ids) deps.set(id, batch.get(id)?.depends_on ?? null)
+    return deps
+  }
+
   private _createTaskGuard(args: CreateTaskArgs, project: ProjectRow): SvcError | null {
     return createTaskGuard(
       {
@@ -117,7 +129,7 @@ export class TaskLifecycleService {
     )
     if (priority === null) return fail({ code: 'INVALID', message: PRIORITY_INVALID_MESSAGE })
     const deps = dependsOn ?? []
-    const reporter = args.reporter ?? this.opts.defaultReporter
+    const reporter = reporterOrDefault(args.reporter, this.opts.defaultReporter)
     const now = clockNowIso(this.clock)
     const epicId = args.epic_id ?? null
     const isEpic = args.epic === true
@@ -136,7 +148,7 @@ export class TaskLifecycleService {
         projectId: project.data.id
       })
       const id = created.id
-      if (createsCycle((depId) => this.store.depsOf(depId), id, deps)) {
+      if (createsCycleBatched((depIds) => this._depsOfMany(depIds), id, deps)) {
         return fail('CYCLE', CYCLE_MESSAGE)
       }
       this._audit(id, reporter, 'create', undefined, created.status)
@@ -166,17 +178,9 @@ export class TaskLifecycleService {
     if (agentErr) return fail(agentErr)
     const leaseTtlMin = args.leaseTtlMin ?? this.opts.leaseTtlMin
     if (leaseTtlMin > MAX_LEASE_TTL_MIN) return fail('INVALID', LEASE_TTL_TOO_LARGE_MESSAGE)
-    let projectId: number | undefined
-    if (args.taskId === undefined) {
-      const project = this.projects.resolve(args.project)
-      if (!project.ok) return fail(project.error)
-      projectId = project.data.id
-    }
-    this.reaper.reap()
-    let task: Task | null = null
-
     if (args.taskId !== undefined) {
-      task = this.store.getTaskRow(args.taskId)
+      this.reaper.reap()
+      const task = this.store.getTaskRow(args.taskId)
       if (!task) return fail('NOT_FOUND')
       const epicErr = epicNotClaimableError(task)
       if (epicErr) return fail(epicErr)
@@ -184,27 +188,45 @@ export class TaskLifecycleService {
         return fail('CONFLICT', `status=${task.status}`)
       const claimErr = claimEligibilityError(task, this.store)
       if (claimErr) return fail(claimErr)
-    } else if (projectId !== undefined) {
-      task = readyCandidates(this.store, 1, this.opts.autoClaimCeiling, projectId)[0] ?? null
+      return this._claimCandidates([task], args.agent, leaseTtlMin)
     }
 
-    if (!task) return fail('EMPTY', 'no claimable tasks')
-    const claimedTask = task
+    const project = this.projects.resolve(args.project)
+    if (!project.ok) return fail(project.error)
+    this.reaper.reap()
+    const candidates = readyCandidates(
+      this.store,
+      AUTO_CLAIM_RETRY_LIMIT,
+      this.opts.autoClaimCeiling,
+      project.data.id
+    )
+    if (candidates.length === 0) return fail('EMPTY', 'no claimable tasks')
+    return this._claimCandidates(candidates, args.agent, leaseTtlMin)
+  }
 
+  private _claimCandidates(
+    candidates: Task[],
+    agent: string,
+    leaseTtlMin: number
+  ): SvcResult<ClaimTaskData> {
     const now = clockNowIso(this.clock)
     const leaseUntil = this._leaseUntil(leaseTtlMin)
     return this.store.transaction((): SvcResult<ClaimTaskData> => {
-      const changes = this.store.markClaimed(
-        claimedTask.id,
-        claimedTask.version,
-        args.agent,
-        leaseUntil,
-        now
-      )
-      const updated = this.store.getTaskRow(claimedTask.id)
-      if (changes !== 1 || !updated) return fail('CONFLICT', 'version mismatch')
-      this._audit(claimedTask.id, args.agent, 'claim', claimedTask.status, 'in_progress')
-      return ok({ id: claimedTask.id, leaseTtlMin, task: updated })
+      for (const candidate of candidates) {
+        const changes = this.store.markClaimed(
+          candidate.id,
+          candidate.version,
+          agent,
+          leaseUntil,
+          now
+        )
+        if (changes !== 1) continue
+        const updated = this.store.getTaskRow(candidate.id)
+        if (!updated) return fail('CONFLICT', 'version mismatch')
+        this._audit(candidate.id, agent, 'claim', candidate.status, 'in_progress')
+        return ok({ id: candidate.id, leaseTtlMin, task: updated })
+      }
+      return fail('CONFLICT', 'version mismatch')
     })
   }
 
@@ -285,7 +307,7 @@ export class TaskLifecycleService {
     const now = clockNowIso(this.clock)
     return this.store.transaction((): SvcResult<UpdateTaskData> => {
       if (changed.includes('depends_on') && dependsOn !== undefined) {
-        if (createsCycle((depId) => this.store.depsOf(depId), args.id, dependsOn)) {
+        if (createsCycleBatched((depIds) => this._depsOfMany(depIds), args.id, dependsOn)) {
           return fail('CYCLE', CYCLE_MESSAGE)
         }
       }
@@ -353,6 +375,14 @@ export class TaskLifecycleService {
 
     return this.store.transaction((): SvcResult<UpdateStatusData> => {
       const expectedVersion = args.version ?? task.version
+      // Re-checked inside the IMMEDIATE transaction: a concurrent create_task may attach a child
+      // after the up-front guard's count and before this write, and the child insert commits on its
+      // own connection. The re-check runs before any write, so a refusal leaves status, version and
+      // audit untouched.
+      if (task.is_epic && TERMINAL_STATUSES.includes(args.status)) {
+        const open = this.store.nonTerminalChildCount(args.id)
+        if (open > 0) return fail(epicChildrenOpenError(open))
+      }
       const changes = this.store.transitionStatus(args.id, expectedVersion, write, now)
       if (changes !== 1) return fail('CONFLICT', CONCURRENT_MODIFICATION_MESSAGE)
       const updated = this.store.getTaskRow(args.id)

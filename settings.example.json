@@ -1,5 +1,8 @@
 {
   "dbPath": "/var/lib/ziptask/ziptask.db",
+  "sqlite": {
+    "synchronous": "FULL"
+  },
   "host": "127.0.0.1",
   "port": 3005,
   "leaseTtlMin": 45,
@@ -8,7 +11,10 @@
   "autoClaimCeiling": 10000,
   "http": {
     "maxSessions": 100,
-    "sessionTtlMs": 3600000
+    "sessionTtlMs": 3600000,
+    "allowedHosts": [],
+    "allowedOrigins": [],
+    "allowNonLoopbackBind": false
   },
   "defaults": {
     "priority": "p2",

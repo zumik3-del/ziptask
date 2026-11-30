@@ -187,6 +187,9 @@ export type TestServerOpts = {
   sessionTtlMs?: number
   maxSessions?: number
   host?: string
+  allowedHosts?: string[]
+  allowedOrigins?: string[]
+  allowNonLoopbackBind?: boolean
 }
 
 export type TestServer = {
@@ -196,6 +199,20 @@ export type TestServer = {
   dbPath: string
   logger: Logger
   stop: () => void
+}
+
+function startOrDiscard(
+  httpOpts: StartHttpOptions,
+  db: Database,
+  dbPath: string
+): ReturnType<typeof startHttp> {
+  try {
+    return startHttp(httpOpts)
+  } catch (error) {
+    db.close()
+    removeTempDb(dbPath)
+    throw error
+  }
 }
 
 export function startTestServer(opts: TestServerOpts = {}): TestServer {
@@ -209,11 +226,14 @@ export function startTestServer(opts: TestServerOpts = {}): TestServer {
     port: 0,
     host: opts.host ?? '127.0.0.1',
     dbPath,
+    allowedHosts: opts.allowedHosts ?? [],
+    allowedOrigins: opts.allowedOrigins ?? [],
+    allowNonLoopbackBind: opts.allowNonLoopbackBind ?? false,
     logger
   }
   if (opts.sessionTtlMs !== undefined) httpOpts.sessionTtlMs = opts.sessionTtlMs
   if (opts.maxSessions !== undefined) httpOpts.maxSessions = opts.maxSessions
-  const server = startHttp(httpOpts)
+  const server = startOrDiscard(httpOpts, db, dbPath)
   let stopped = false
   return {
     db,

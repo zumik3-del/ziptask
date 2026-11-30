@@ -14,6 +14,17 @@ export function tooLongError(
   return codePointLength(value) > max ? { code: 'INVALID', message: `${field} too long` } : null
 }
 
+// An explicitly blank reporter is not a name (MCP schemas accept ''): both the guard and the storage
+// path resolve it to the configured default, so validation and the stored row agree.
+export function reporterOrDefault(
+  reporter: string | null | undefined,
+  defaultReporter: string
+): string {
+  return reporter !== null && reporter !== undefined && reporter.trim() !== ''
+    ? reporter
+    : defaultReporter
+}
+
 export function optionalFieldError(
   value: string | null | undefined,
   max: number,
