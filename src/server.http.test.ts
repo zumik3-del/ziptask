@@ -1,6 +1,9 @@
-import { describe, test, expect, beforeEach, afterEach, spyOn } from 'bun:test'
+import { describe, test, expect, beforeEach, afterEach, afterAll, spyOn } from 'bun:test'
 import type { Database } from 'bun:sqlite'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
+import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/client'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import type { TaskService } from './core/service'
@@ -1733,6 +1736,209 @@ describe('non-loopback bind refusal (#2738)', () => {
       expect(lan.status).toBe(403)
     } finally {
       bound.stop()
+    }
+  })
+})
+
+const LIFECYCLE_FIXTURE_DIR = join('/tmp/opencode', `server-http-lifecycle-${process.pid}`)
+
+// Signal handling is process-wide and its handler ends in process.exit, so the lifecycle cases run
+// in a child: the listener pair, both hooks and the exit call are observed without touching the
+// test runner's own state. The fixtures import the source by absolute path, so nothing is added to
+// the repo for them.
+function runFixture(name: string, source: string) {
+  mkdirSync(LIFECYCLE_FIXTURE_DIR, { recursive: true })
+  const path = join(LIFECYCLE_FIXTURE_DIR, name)
+  writeFileSync(path, source)
+  const env: Record<string, string> = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && !key.startsWith('ZIPTASK_')) env[key] = value
+  }
+  return spawnSync(process.execPath, ['run', path, import.meta.dir], {
+    env,
+    timeout: 15_000,
+    encoding: 'utf8'
+  })
+}
+
+function fixtureResult(run: ReturnType<typeof runFixture>): any {
+  const line = (run.stdout ?? '').split('\n').find((entry) => entry.startsWith('RESULT '))
+  if (line === undefined) {
+    throw new Error(
+      `fixture produced no RESULT line (status=${run.status}, signal=${run.signal}, error=${run.error?.message})\nstdout: ${run.stdout}\nstderr: ${run.stderr}`
+    )
+  }
+  return JSON.parse(line.slice('RESULT '.length))
+}
+
+const SIGNAL_FIXTURE = `
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const srcDir = process.argv[2]
+const load = (file) => import(pathToFileURL(join(srcDir, file)).href)
+const { startHttp } = await load('server.ts')
+const { createTestDb, closeTestDb } = await load('test-context.ts')
+const { TaskRepo } = await load('db/repo.ts')
+const { TaskService } = await load('core/service.ts')
+const { createLogger } = await load('logger.ts')
+
+const db = createTestDb()
+const svc = new TaskService(new TaskRepo(db), { leaseTtlMin: 15, scope: 'test' })
+const logger = createLogger('fixture', 'off')
+const events = []
+const servers = ['a', 'b'].map((tag) =>
+  startHttp({ svc, port: 0, host: '127.0.0.1', logger, onShutdown: () => events.push(tag) })
+)
+const counts = { sigint: process.listenerCount('SIGINT'), sigterm: process.listenerCount('SIGTERM') }
+const realExit = process.exit.bind(process)
+const exits = []
+process.exit = (code) => {
+  exits.push(code)
+}
+for (const listener of process.listeners('SIGTERM')) listener('SIGTERM')
+const after = {
+  sigint: process.listenerCount('SIGINT'),
+  sigterm: process.listenerCount('SIGTERM')
+}
+for (const server of servers) server.stop(true)
+closeTestDb(db)
+console.log('RESULT ' + JSON.stringify({ counts, events, exits, after }))
+realExit(0)
+`
+
+const STOP_FIXTURE = `
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const srcDir = process.argv[2]
+const realSetInterval = globalThis.setInterval
+const realClearInterval = globalThis.clearInterval
+const intervals = []
+const cleared = []
+globalThis.setInterval = (fn, ms, ...args) => {
+  const handle = realSetInterval(fn, ms, ...args)
+  intervals.push(handle)
+  return handle
+}
+globalThis.clearInterval = (handle) => {
+  cleared.push(handle)
+  return realClearInterval(handle)
+}
+
+const load = (file) => import(pathToFileURL(join(srcDir, file)).href)
+const { startHttp } = await load('server.ts')
+const { createTestDb, closeTestDb } = await load('test-context.ts')
+const { TaskRepo } = await load('db/repo.ts')
+const { TaskService } = await load('core/service.ts')
+const { createLogger } = await load('logger.ts')
+
+const db = createTestDb()
+const svc = new TaskService(new TaskRepo(db), { leaseTtlMin: 15, scope: 'test' })
+const logger = createLogger('fixture', 'off')
+const events = []
+const make = (tag) =>
+  startHttp({ svc, port: 0, host: '127.0.0.1', logger, onShutdown: () => events.push(tag) })
+const first = make('a')
+const second = make('b')
+first.stop(true)
+const clearedAfterStop = cleared.map((handle) => intervals.indexOf(handle))
+const realExit = process.exit.bind(process)
+process.exit = (code) => {}
+for (const listener of process.listeners('SIGINT')) listener('SIGINT')
+const eventsAfterSignal = [...events]
+const clearedAfterSignal = cleared.map((handle) => intervals.indexOf(handle))
+second.stop(true)
+closeTestDb(db)
+console.log(
+  'RESULT ' +
+    JSON.stringify({
+      intervalCount: intervals.length,
+      distinctIntervals: new Set(intervals).size,
+      clearedAfterStop,
+      eventsAfterSignal,
+      clearedAfterSignal
+    })
+)
+realExit(0)
+`
+
+const UNREF_FIXTURE = `
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const srcDir = process.argv[2]
+const load = (file) => import(pathToFileURL(join(srcDir, file)).href)
+const { startHttp } = await load('server.ts')
+const { createTestDb } = await load('test-context.ts')
+const { TaskRepo } = await load('db/repo.ts')
+const { TaskService } = await load('core/service.ts')
+const { createLogger } = await load('logger.ts')
+
+const db = createTestDb()
+const svc = new TaskService(new TaskRepo(db), { leaseTtlMin: 15, scope: 'test' })
+const server = startHttp({
+  svc,
+  port: 0,
+  host: '127.0.0.1',
+  logger: createLogger('fixture', 'off')
+})
+server.unref()
+console.log('ready')
+`
+
+describe('HTTP lifecycle and stop deregistration (#2769)', () => {
+  let srv: TestServer
+
+  beforeEach(() => {
+    srv = startTestServer()
+  })
+  afterEach(() => {
+    srv.stop()
+  })
+  afterAll(() => {
+    try {
+      rmSync(LIFECYCLE_FIXTURE_DIR, { recursive: true })
+    } catch {}
+  })
+
+  test('two startHttp calls leave one SIGINT/SIGTERM pair and one signal runs both hooks', () => {
+    const result = fixtureResult(runFixture('signal-hooks.ts', SIGNAL_FIXTURE))
+    expect(result.counts).toEqual({ sigint: 1, sigterm: 1 })
+    expect(result.events).toEqual(['a', 'b'])
+    expect(result.exits).toEqual([0])
+    expect(result.after).toEqual({ sigint: 1, sigterm: 1 })
+  })
+
+  test('stopping one server deregisters only its shutdown and clears only its sweeper', () => {
+    const result = fixtureResult(runFixture('stop-deregistration.ts', STOP_FIXTURE))
+    expect(result.intervalCount).toBe(2)
+    expect(result.distinctIntervals).toBe(2)
+    expect(result.clearedAfterStop).toEqual([0])
+    expect(result.eventsAfterSignal).toEqual(['b'])
+    expect(result.clearedAfterSignal).toEqual([0, 1])
+  })
+
+  test('the sweeper alone cannot keep the process alive', () => {
+    const run = runFixture('unref-sweeper.ts', UNREF_FIXTURE)
+    expect(run.error).toBeUndefined()
+    expect(run.status).toBe(0)
+    expect(run.stdout).toContain('ready')
+  })
+
+  test('an out-of-range port in Host is 403, not 500, on /mcp and /api alike', async () => {
+    const requests: Array<{ path: string; body?: string }> = [
+      { path: '/mcp', body: MCP_INITIALIZE },
+      { path: `/api/tasks?project=${TEST_PROJECT_SLUG}` }
+    ]
+    for (const request of requests) {
+      const res = await rawHttp(srv.port, request.path, {
+        method: request.body === undefined ? 'GET' : 'POST',
+        headers: { host: 'evil.example:99999', 'content-type': 'application/json' },
+        body: request.body
+      })
+      expect(`${request.path}: ${res.status}`).toBe(`${request.path}: 403`)
+      expect(jsonBody(res)).toHaveProperty('error')
     }
   })
 })
