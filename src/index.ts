@@ -13,7 +13,7 @@ import {
   type Settings
 } from './config'
 import { DEFAULT_LOG_LEVEL } from './defaults'
-import { createLogger, normalizeError } from './logger'
+import { createLogger, normalizeError, type LogFields } from './logger'
 import { VERSION } from './version'
 
 let cli: CliArgs
@@ -34,7 +34,7 @@ if (cli.version) {
   process.exit(0)
 }
 
-const settingsWarnings: Array<{ message: string; fields: Record<string, unknown> }> = []
+const settingsWarnings: Array<{ message: string; fields: LogFields }> = []
 let settings: Settings
 try {
   settings = loadSettings({
@@ -74,7 +74,7 @@ try {
   }
   const svc = new TaskService(new TaskRepo(db), serviceOptions)
 
-  function startStdio() {
+  function startStdio(): void {
     serveStdio((_ctx) => createMcpServer(svc), { legacy: 'serve' })
     logger.info('ziptask started', { version: VERSION, dbPath: settings.dbPath })
   }

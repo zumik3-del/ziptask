@@ -1,4 +1,11 @@
-import type { ProjectRow, ProjectListItem, ProjectStore, SvcResult } from './types'
+import type {
+  CreateProjectArgs,
+  ProjectRow,
+  ProjectListItem,
+  ProjectStore,
+  SvcResult,
+  UpdateProjectArgs
+} from './types'
 import { resolveProject, createProject, updateProject, deleteProject } from './projects'
 
 export class ProjectService {
@@ -11,7 +18,7 @@ export class ProjectService {
     return resolveProject(this.store, project ?? this.scope)
   }
 
-  create(args: { slug?: string; folder_path?: string }): SvcResult<{ slug: string }> {
+  create(args: CreateProjectArgs): SvcResult<{ slug: string }> {
     return createProject(this.store, args)
   }
 
@@ -19,11 +26,7 @@ export class ProjectService {
     return this.store.listProjects()
   }
 
-  update(args: {
-    project: string
-    folder_path?: string
-    archived?: boolean
-  }): SvcResult<{ slug: string }> {
+  update(args: UpdateProjectArgs): SvcResult<{ slug: string }> {
     return updateProject(this.store, args)
   }
 

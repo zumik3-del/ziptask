@@ -1,7 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/server'
 import { z } from 'zod/v4'
 import type { TaskService } from '../core/service'
-import type { TaskStatus, TaskPriorityInput } from '../core/tasks'
 import {
   statusToCode,
   sanitizePipe,
@@ -19,8 +18,8 @@ import {
   DEFAULT_BATCH_FIELD_CHARS,
   MAX_DEPENDS_ON
 } from '../core/tasks'
-import { PRIORITY_INPUT as BASE_PRIORITY_INPUT } from '../priority-input'
 import { foldResult } from '../core/result'
+import { PRIORITY_INPUT as BASE_PRIORITY_INPUT } from '../priority-input'
 import {
   type ToolResult,
   jsonResult,
@@ -31,7 +30,7 @@ import {
   rejectUnknownArgs,
   registerTool,
   PROJECT_ARG,
-  TaskId,
+  TASK_ID,
   DESTRUCTIVE_ANNOTATIONS,
   MUTATING_ANNOTATIONS,
   REAPED_READ_ANNOTATIONS
@@ -91,7 +90,7 @@ const CREATE_TASK_SHAPE = {
     .describe(
       'refused at creation: a task holds a lease only from in_progress; the claim writes the holder; <=200 code points'
     ),
-  depends_on: z.array(TaskId).max(MAX_DEPENDS_ON, 'INVALID: depends_on too long').optional(),
+  depends_on: z.array(TASK_ID).max(MAX_DEPENDS_ON, 'INVALID: depends_on too long').optional(),
   reporter: z
     .string()
     .max(MAX_AGENT_LENGTH, 'INVALID: reporter too long')
@@ -103,12 +102,12 @@ const CREATE_TASK_SHAPE = {
     .describe(
       'Create as an epic (not claimable); description follows get_template("epic") with required Source'
     ),
-  epic_id: TaskId.optional().describe('Attach as sub-task to an existing task'),
+  epic_id: TASK_ID.optional().describe('Attach as sub-task to an existing task'),
   project: PROJECT_ARG
 }
 
 const GET_TASK_SHAPE = {
-  id: TaskId,
+  id: TASK_ID,
   fields: z.array(z.string()).optional(),
   max_field_chars: MAX_FIELD_CHARS
 }
@@ -124,9 +123,9 @@ const LIST_TASKS_SHAPE = {
     .min(-MAX_SAFE_TIMESTAMP_MS)
     .max(MAX_SAFE_TIMESTAMP_MS)
     .optional(),
-  epic_id: TaskId.optional(),
+  epic_id: TASK_ID.optional(),
   is_epic: z.boolean().optional(),
-  ids: z.array(TaskId).max(MAX_RESULT_LIMIT).optional(),
+  ids: z.array(TASK_ID).max(MAX_RESULT_LIMIT).optional(),
   format: BATCH_FORMAT,
   max_field_chars: BATCH_MAX_FIELD_CHARS,
   project: PROJECT_ARG
@@ -138,7 +137,7 @@ const CLAIM_TASK_SHAPE = {
     .max(MAX_AGENT_LENGTH, 'INVALID: agent too long')
     .optional()
     .describe('agent name; defaults to "unknown" when omitted; <=200 code points'),
-  task_id: TaskId.optional(),
+  task_id: TASK_ID.optional(),
   fields: z.array(z.string()).optional().describe('extra fields to include in the response'),
   max_field_chars: MAX_FIELD_CHARS,
   lease_ttl_min: z
@@ -154,7 +153,7 @@ const CLAIM_TASK_SHAPE = {
 }
 
 const UPDATE_STATUS_SHAPE = {
-  id: TaskId,
+  id: TASK_ID,
   agent: z
     .string()
     .max(MAX_AGENT_LENGTH, 'INVALID: agent too long')
@@ -185,7 +184,7 @@ const UPDATE_STATUS_SHAPE = {
 }
 
 const UPDATE_TASK_SHAPE = {
-  id: TaskId,
+  id: TASK_ID,
   agent: z.string().max(MAX_AGENT_LENGTH, 'INVALID: agent too long'),
   version: z
     .number()
@@ -195,7 +194,7 @@ const UPDATE_TASK_SHAPE = {
   title: z.string().max(MAX_TITLE_LENGTH, 'INVALID: title too long').optional(),
   description: z.string().max(MAX_DESCRIPTION_LENGTH, 'INVALID: description too long').optional(),
   priority: PRIORITY_INPUT.optional(),
-  depends_on: z.array(TaskId).max(MAX_DEPENDS_ON, 'INVALID: depends_on too long').optional(),
+  depends_on: z.array(TASK_ID).max(MAX_DEPENDS_ON, 'INVALID: depends_on too long').optional(),
   comment: z
     .string()
     .max(MAX_CONTENT_LENGTH, 'INVALID: comment too long')
@@ -210,17 +209,7 @@ const LIST_QUEUE_SHAPE = {
 
 export function handleCreateTask(
   svc: TaskService,
-  args: {
-    title: string
-    description?: string
-    priority?: TaskPriorityInput
-    assignee?: string
-    depends_on?: number[]
-    reporter?: string
-    epic?: boolean
-    epic_id?: number
-    project?: string
-  }
+  args: z.infer<z.ZodObject<typeof CREATE_TASK_SHAPE>>
 ): ToolResult {
   const unknown = rejectUnknownArgs('create_task', CREATE_TASK_SHAPE, args)
   if (unknown) return unknown
@@ -229,7 +218,7 @@ export function handleCreateTask(
 
 export function handleGetTask(
   svc: TaskService,
-  args: { id: number; fields?: string[]; max_field_chars?: number }
+  args: z.infer<z.ZodObject<typeof GET_TASK_SHAPE>>
 ): ToolResult {
   const unknown = rejectUnknownArgs('get_task', GET_TASK_SHAPE, args)
   if (unknown) return unknown
@@ -252,19 +241,7 @@ export function handleGetTask(
 
 export function handleListTasks(
   svc: TaskService,
-  args: {
-    assignee?: string
-    status?: TaskStatus
-    fields?: string[]
-    limit?: number
-    updated_since?: number
-    epic_id?: number
-    is_epic?: boolean
-    ids?: number[]
-    format?: 'pipe' | 'json'
-    max_field_chars?: number
-    project?: string
-  }
+  args: z.infer<z.ZodObject<typeof LIST_TASKS_SHAPE>>
 ): ToolResult {
   const unknown = rejectUnknownArgs('list_tasks', LIST_TASKS_SHAPE, args)
   if (unknown) return unknown
@@ -320,33 +297,24 @@ export function handleListTasks(
 
 export function handleClaimTask(
   svc: TaskService,
-  args: {
-    agent?: string
-    task_id?: number
-    fields?: string[]
-    lease_ttl_min?: number
-    max_field_chars?: number
-    project?: string
-  }
+  args: z.infer<z.ZodObject<typeof CLAIM_TASK_SHAPE>>
 ): ToolResult {
   const unknown = rejectUnknownArgs('claim_task', CLAIM_TASK_SHAPE, args)
   if (unknown) return unknown
-  const taskId = args.task_id
   return foldResult(
     svc.claimTask({
       agent: args.agent ?? 'unknown',
-      taskId,
+      taskId: args.task_id,
       leaseTtlMin: args.lease_ttl_min,
       project: args.project
     }),
     ({ id, leaseTtlMin, task }) => {
-      const result: Record<string, unknown> = {
+      return jsonResult({
         id,
         lease_ttl_min: leaseTtlMin,
-        version: task.version
-      }
-      Object.assign(result, pickFields(task, args.fields ?? [], args.max_field_chars))
-      return jsonResult(result)
+        version: task.version,
+        ...pickFields(task, args.fields ?? [], args.max_field_chars)
+      })
     },
     errorTool
   )
@@ -354,15 +322,7 @@ export function handleClaimTask(
 
 export function handleUpdateStatus(
   svc: TaskService,
-  args: {
-    id: number
-    agent: string
-    status: TaskStatus
-    version?: number
-    comment?: string
-    renew?: boolean
-    reset_attempts?: boolean
-  }
+  args: z.infer<z.ZodObject<typeof UPDATE_STATUS_SHAPE>>
 ): ToolResult {
   const unknown = rejectUnknownArgs('update_status', UPDATE_STATUS_SHAPE, args)
   if (unknown) return unknown
@@ -371,16 +331,7 @@ export function handleUpdateStatus(
 
 export function handleUpdateTask(
   svc: TaskService,
-  args: {
-    id: number
-    agent: string
-    version?: number
-    title?: string
-    description?: string | null
-    priority?: TaskPriorityInput
-    depends_on?: number[]
-    comment?: string
-  }
+  args: z.infer<z.ZodObject<typeof UPDATE_TASK_SHAPE>>
 ): ToolResult {
   const unknown = rejectUnknownArgs('update_task', UPDATE_TASK_SHAPE, args)
   if (unknown) return unknown
@@ -389,7 +340,7 @@ export function handleUpdateTask(
 
 export function handleListQueue(
   svc: TaskService,
-  args: { limit?: number; project?: string }
+  args: z.infer<z.ZodObject<typeof LIST_QUEUE_SHAPE>>
 ): ToolResult {
   const unknown = rejectUnknownArgs('list_queue', LIST_QUEUE_SHAPE, args)
   if (unknown) return unknown
@@ -403,7 +354,7 @@ export function handleListQueue(
   )
 }
 
-export function registerTaskTools(server: McpServer, svc: TaskService) {
+export function registerTaskTools(server: McpServer, svc: TaskService): void {
   registerTool(server, svc, {
     name: 'create_task',
     annotations: MUTATING_ANNOTATIONS,

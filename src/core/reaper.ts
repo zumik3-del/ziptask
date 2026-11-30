@@ -1,7 +1,13 @@
-import type { TaskStatus, Clock } from './tasks'
-import { TERMINAL_STATUSES, asClock, clockNowIso, clockNowMs } from './tasks'
-import type { AuditStore, LeaseStore } from './types'
 import { SECOND_MS } from '../defaults'
+import {
+  TERMINAL_STATUSES,
+  asClock,
+  clockNowIso,
+  clockNowMs,
+  type Clock,
+  type TaskStatus
+} from './tasks'
+import type { AuditStore, LeaseStore } from './types'
 
 export class LeaseReaper {
   private lastReapAt = 0

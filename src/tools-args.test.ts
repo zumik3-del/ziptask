@@ -15,7 +15,7 @@ import {
 } from './mcp/task-tools'
 import { handleAddComment, handleGetTimeline } from './mcp/comment-tools'
 import { createMcpServer } from './mcp/server'
-import { registerTool, READ_ONLY_ANNOTATIONS, TaskId, textResult } from './mcp/common'
+import { registerTool, READ_ONLY_ANNOTATIONS, TASK_ID, textResult } from './mcp/common'
 import { createTestDb, closeTestDb, getTaskRow, json, text, textOf } from './test-context'
 
 let db: Database
@@ -485,7 +485,7 @@ describe('the single unknown-argument guard (#2763)', () => {
       name: 'probe_tool',
       description: 'probe',
       annotations: READ_ONLY_ANNOTATIONS,
-      shape: { id: TaskId },
+      shape: { id: TASK_ID },
       run: () => {
         runs += 1
         return textResult('reached the handler')

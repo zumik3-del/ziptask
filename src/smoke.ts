@@ -1,5 +1,4 @@
-import { Client } from '@modelcontextprotocol/client'
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { rmSync } from 'node:fs'
 import { openDatabase } from './db/db'
 import { TaskRepo } from './db/repo'
@@ -20,7 +19,7 @@ function textOf(result: any): string {
   return (result.content as any[])[0].text
 }
 
-function assert(cond: boolean, msg: string) {
+function assert(cond: boolean, msg: string): void {
   if (!cond) throw new Error(`SMOKE FAIL: ${msg}`)
   console.log(`[smoke] ok: ${msg}`)
 }
@@ -42,10 +41,10 @@ let cleanedUp = false
 
 // Both paths reach this: the green one through the `finally` below, the interrupted one through the
 // server's SIGINT/SIGTERM hook. The green path ends in `process.exit(0)`, which preempts a
-// `finally`, so the removal cannot live there alone — it has to run before the exit. The server is
-// stopped first (the ephemeral port is released before the process ends), then the database is
+// `finally`, so the removal cannot live there alone — it has to run before the exit. The server
+// is stopped first (the ephemeral port is released before the process ends), then the database is
 // closed (the WAL is checkpointed), then the trio of files is removed.
-const cleanup = () => {
+function cleanup(): void {
   if (cleanedUp) return
   cleanedUp = true
   try {

@@ -1,6 +1,7 @@
-import type { Task, TaskStatus } from './tasks'
-import { clampLimit } from './tasks'
+import { clampLimit, type Task, type TaskStatus } from './tasks'
 import type {
+  AddCommentArgs,
+  AddCommentData,
   QueryStore,
   SvcResult,
   CommentRow,
@@ -102,11 +103,7 @@ export class TaskQueryService {
     return ok(readyCandidates(this.store, limit, this.opts.autoClaimCeiling, project.data.id))
   }
 
-  addComment(args: {
-    id: number
-    agent: string
-    content: string
-  }): SvcResult<{ comment_id: number }> {
+  addComment(args: AddCommentArgs): SvcResult<AddCommentData> {
     this.reaper.reapIfStale()
     const task = this.store.getTaskRow(args.id)
     if (!task) return fail('NOT_FOUND')

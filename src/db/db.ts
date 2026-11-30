@@ -1,8 +1,8 @@
 import { Database } from 'bun:sqlite'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { MIGRATIONS } from './migrations'
 import { DEFAULT_DB_PATH, SQLITE_BUSY_TIMEOUT_MS } from '../defaults'
+import { MIGRATIONS } from './migrations'
 
 const WAL_SWITCH_ATTEMPTS = 3
 const WAL_SWITCH_RETRY_MS = 100
@@ -73,7 +73,7 @@ class SchemaTooNewError extends Error {
   }
 }
 
-function applyMigrations(db: Database) {
+function applyMigrations(db: Database): void {
   const migrationCount = MIGRATIONS.length
   let current = 0
   let step = 0
