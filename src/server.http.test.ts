@@ -1699,13 +1699,13 @@ describe('non-loopback bind refusal (#2738)', () => {
   test('startHttp refuses a non-loopback host without a list or an opt-in', () => {
     let message = ''
     try {
-      startTestServer({ host: '0.0.0.0' })
+      startTestServer({ host: '192.168.1.93' })
     } catch (error) {
       message = (error as Error).message
     }
-    expect(message).toContain("refusing to bind non-loopback host '0.0.0.0'")
+    expect(message).toContain("refusing to bind non-loopback host '192.168.1.93'")
     expect(message).toContain('http.allowedHosts')
-    expect(message).toContain('["0.0.0.0"]')
+    expect(message).toContain('["192.168.1.93"]')
     expect(message).toContain('http.allowNonLoopbackBind: true')
   })
 

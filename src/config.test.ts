@@ -1071,10 +1071,10 @@ describe('non-loopback bind refusal (#2738)', () => {
   })
 
   test('a non-loopback host is refused with the key, the bound host and an example', () => {
-    const message = nonLoopbackBindRefusal('0.0.0.0', [], false)
-    expect(message).toContain("refusing to bind non-loopback host '0.0.0.0'")
+    const message = nonLoopbackBindRefusal('10.0.0.5', [], false)
+    expect(message).toContain("refusing to bind non-loopback host '10.0.0.5'")
     expect(message).toContain('http.allowedHosts')
-    expect(message).toContain('["0.0.0.0"]')
+    expect(message).toContain('["10.0.0.5"]')
     expect(message).toContain('http.allowNonLoopbackBind: true')
     expect(message).toContain('ZIPTASK_HTTP_ALLOWED_HOSTS')
     expect(message).toContain('ZIPTASK_HTTP_ALLOW_NON_LOOPBACK_BIND')

@@ -27,7 +27,7 @@ An optional JSON file; `settings.example.json` shows the full shape. Every key i
 |---|---|---|
 | `ZIPTASK_DB` | `./data/ziptask.db` | SQLite path (directory auto-created) |
 | `ZIPTASK_SQLITE_SYNCHRONOUS` | `FULL` | SQLite `synchronous` pragma: `FULL` or `NORMAL`; see [SQLite durability](#sqlite-durability). An invalid value aborts startup. |
-| `ZIPTASK_HOST` | `127.0.0.1` | HTTP listen host. A non-loopback host refuses to start unless `http.allowedHosts` is non-empty or `http.allowNonLoopbackBind` is `true`; the error names the key, the bound host and an example. The HTTP surface still has no authentication by design — list the client-facing names and expose it through an authenticating reverse proxy. |
+| `ZIPTASK_HOST` | `127.0.0.1` | HTTP listen host. A non-loopback host refuses to start unless `http.allowedHosts` is non-empty or `http.allowNonLoopbackBind` is `true`; the error names the key, the bound host and, for a concrete host, an example allowlist entry, while a wildcard bind points at the client-facing hostnames and the opt-in instead. The HTTP surface still has no authentication by design — list the client-facing names and expose it through an authenticating reverse proxy. |
 | `ZIPTASK_PORT` | `0` (random) | HTTP listen port, bounded to `0`..`65535` (`0` = random) |
 | `ZIPTASK_LEASE_TTL_MIN` | `15` | Claim lease length in minutes, capped at `1440` (a larger value fails validation — see below) |
 | `ZIPTASK_MAX_ATTEMPTS` | `3` | Attempts before a reaped task is failed (needs human) |
