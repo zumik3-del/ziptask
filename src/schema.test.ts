@@ -99,6 +99,7 @@ describe('schema guard (v1.6)', () => {
         db2.run('DROP INDEX IF EXISTS idx_tasks_queued_candidates')
         db2.run('DROP INDEX IF EXISTS idx_tasks_lease_expires_at')
         db2.run('DROP INDEX IF EXISTS idx_tasks_created_at_id')
+        db2.run('DROP INDEX IF EXISTS idx_tasks_project_created_at_id')
         db2.run('ALTER TABLE tasks DROP COLUMN project_id')
         db2.run('DELETE FROM schema_version')
         db2.run('INSERT INTO schema_version (version) VALUES (?)', [2])

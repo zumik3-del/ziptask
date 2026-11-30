@@ -151,14 +151,17 @@ export class TaskRepo implements TaskStore, ProjectStore, CommentStore, AuditSto
     }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
     const limit = clampLimit(filters.limit, 0)
-    type RowWithTotal = TaskRow & { __total: number }
+    // The page goes through idx_tasks_project_created_at_id and stops at LIMIT, so only the returned
+    // rows carry their description; the total is a separate covering COUNT over the same filters.
     const rows = this.db
-      .query(
-        `SELECT *, COUNT(*) OVER() AS __total FROM (${TASK_SELECT} ${where}) ORDER BY created_at DESC, id DESC LIMIT ?`
-      )
-      .all(...bindParams([...params, limit])) as RowWithTotal[]
-    const total = rows.length > 0 ? rows[0].__total : 0
-    return { rows: rows.map(({ __total: _ignored, ...rest }) => toTask(rest as TaskRow)), total }
+      .query(`${TASK_SELECT} ${where} ORDER BY t.created_at DESC, t.id DESC LIMIT ?`)
+      .all(...bindParams([...params, limit])) as TaskRow[]
+    const total = (
+      this.db.query(`SELECT COUNT(*) AS cnt FROM tasks t ${where}`).get(...bindParams(params)) as {
+        cnt: number
+      }
+    ).cnt
+    return { rows: rows.map(toTask), total }
   }
 
   queuedCandidates(limit: number, projectId: number, offset?: number): Task[] {
