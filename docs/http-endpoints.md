@@ -11,7 +11,28 @@
 
 Every path returns `404` `Not Found` when it does not match. No endpoint authenticates — keep the listener bound to `127.0.0.1` (`ZIPTASK_HOST`/`settings.json`) and put an authenticating reverse proxy in front if it must be reachable from other hosts.
 
-The two `/api/*` read endpoints are browser-facing, so they answer with permissive CORS headers (`Access-Control-Allow-Origin: *`, `Allow-Methods: GET, OPTIONS`, `Allow-Headers: Content-Type`) on success and on error alike, and an `OPTIONS` preflight returns `204` with no body. `/mcp` carries no CORS headers: it is an agent-to-server channel, not a page fetch.
+The two `/api/*` read endpoints are browser-facing, so their CORS headers echo the **validated** `Origin` — see [Host and Origin validation](#host-and-origin-validation); `/mcp` carries no CORS headers: it is an agent-to-server channel, not a page fetch.
+
+## Host and Origin validation
+
+Every request passes one transport-level guard at the top of the Bun `fetch` handler (`transportRejection`, `src/server.ts`) before the URL is parsed, a route is dispatched or the session registry is touched: a rejected request reads no body and consumes neither a session slot nor a reservation. `Host` is checked first, then `Origin`.
+
+| Header | Effective allowlist | Rejection |
+|---|---|---|
+| `Host` | `localhostAllowedHostnames()` ∪ `http.allowedHosts` | `403` |
+| `Origin` | `localhostAllowedOrigins()` ∪ `http.allowedOrigins` | `403` |
+
+Both lists are port-agnostic hostname lists: entries are trimmed, lowercased and reduced to their hostname (IPv6 stays bracketed), and wildcards are not supported. The loopback set (`localhost`, `127.0.0.1`, `[::1]`) is always unioned in and cannot be removed — the deploy health gate polls `http://127.0.0.1:<port>/health`. `http.allowedOrigins` additionally accepts a `<scheme>://*` entry for a browser extension; `http://*` and `https://*` are not honoured. A missing or empty `Origin` passes (non-browser clients such as the MCP SDK, curl and opencode send none); the literal `Origin: null` and unparseable origins are rejected.
+
+On `/mcp` a rejection is the MCP SDK's JSON-RPC `403` body (`hostHeaderValidationResponse`/`originValidationResponse`); every other route answers `403` with `{"error":"FORBIDDEN: invalid host"}` or `{"error":"FORBIDDEN: invalid origin"}` — a guard-level code deliberately outside the service `ErrorCode` vocabulary. The rejected value is logged at `warn`, truncated to 200 characters, and never echoed in an `/api` body. A non-loopback `ZIPTASK_HOST` refuses to start unless `http.allowedHosts` is non-empty or `http.allowNonLoopbackBind` is `true` ([Configuration](configuration.md#environment-variables)).
+
+```bash
+curl -si -H 'Host: evil.example'   http://127.0.0.1:PORT/health                       # 403 invalid host
+curl -si -H 'Origin: https://evil.example' 'http://127.0.0.1:PORT/api/tasks?project=p'  # 403 invalid origin
+curl -si -H 'Origin: http://localhost:5173' 'http://127.0.0.1:PORT/api/tasks?project=p' # 200 + ACAO echo
+```
+
+The CORS response of the browser-facing `/api/*` endpoints echoes that validated `Origin`: `Access-Control-Allow-Origin: <origin>`, `Vary: Origin`, `Allow-Methods: GET, OPTIONS`, `Allow-Headers: Content-Type` — on success, error and preflight alike. When the request carries no `Origin` there is no `Access-Control-Allow-Origin`; the header is never `*` and `Access-Control-Allow-Credentials` is never sent. An `OPTIONS` preflight for an allowed origin returns `204` with no body; a disallowed origin is the `403` above. Both allowlists are configurable ([Configuration](configuration.md#environment-variables)).
 
 Every `/api/*` error goes through one helper (`apiError`, `src/server.ts`), which fixes both the status and the body shape: `NOT_FOUND` → `404`, any other service error code → `400`, unless the handler passes a status of its own — the unknown `project` check below is the only caller that does, and it passes `404`. The body is always `{"error":"<CODE>: <message>"}` (`formatError`, `src/core/result.ts`), the same `<CODE>: <message>` vocabulary the MCP tools return, and a code that carries no message renders as `<CODE>:`.
 

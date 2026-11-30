@@ -135,7 +135,7 @@ describe('GET /api/task/:id HTTP endpoint', () => {
     try {
       const res = await fetch(`http://127.0.0.1:${srv.port}/api/task/${id}`)
       expect(res.status).toBe(404)
-      expect(res.headers.get('access-control-allow-origin')).toBe('*')
+      expect(res.headers.get('access-control-allow-origin')).toBeNull()
       expect(await res.json()).toEqual({ error: 'NOT_FOUND: comments read failed' })
     } finally {
       spy.mockRestore()
@@ -303,7 +303,7 @@ describe('GET /api/tasks HTTP endpoint', () => {
   test('unknown project returns 404 with the service body verbatim', async () => {
     const res = await fetch(`http://127.0.0.1:${srv.port}/api/tasks?project=unknown_project`)
     expect(res.status).toBe(404)
-    expect(res.headers.get('access-control-allow-origin')).toBe('*')
+    expect(res.headers.get('access-control-allow-origin')).toBeNull()
     const body = (await res.json()) as any
     expect(body).toEqual({
       error: `INVALID: unknown project 'unknown_project' (known: ${TEST_PROJECT_SLUG})`
@@ -324,7 +324,7 @@ describe('read API error contract (#2579)', () => {
   test('GET /api/task/abc → 400 { error: "INVALID: invalid task id" }', async () => {
     const res = await fetch(`http://127.0.0.1:${srv.port}/api/task/abc`)
     expect(res.status).toBe(400)
-    expect(res.headers.get('access-control-allow-origin')).toBe('*')
+    expect(res.headers.get('access-control-allow-origin')).toBeNull()
     expect(await res.json()).toEqual({ error: 'INVALID: invalid task id' })
   })
 
@@ -332,7 +332,7 @@ describe('read API error contract (#2579)', () => {
     srv.db.run('DELETE FROM projects')
     const res = await fetch(`http://127.0.0.1:${srv.port}/api/tasks?project=unknown_project`)
     expect(res.status).toBe(404)
-    expect(res.headers.get('access-control-allow-origin')).toBe('*')
+    expect(res.headers.get('access-control-allow-origin')).toBeNull()
     expect(await res.json()).toEqual({
       error:
         "INVALID: unknown project 'unknown_project' (no projects defined; create one with create_project)"
@@ -347,7 +347,7 @@ describe('read API error contract (#2579)', () => {
     try {
       const res = await fetch(`http://127.0.0.1:${srv.port}/api/task/1`)
       expect(res.status).toBe(404)
-      expect(res.headers.get('access-control-allow-origin')).toBe('*')
+      expect(res.headers.get('access-control-allow-origin')).toBeNull()
       expect(await res.json()).toEqual({ error: 'NOT_FOUND: no such task' })
     } finally {
       spy.mockRestore()
@@ -362,7 +362,7 @@ describe('read API error contract (#2579)', () => {
     try {
       const res = await fetch(`http://127.0.0.1:${srv.port}/api/task/1`)
       expect(res.status).toBe(400)
-      expect(res.headers.get('access-control-allow-origin')).toBe('*')
+      expect(res.headers.get('access-control-allow-origin')).toBeNull()
       expect(await res.json()).toEqual({ error: 'INVALID: stubbed refusal' })
     } finally {
       spy.mockRestore()
@@ -1088,20 +1088,20 @@ describe('CORS on /api/* (#1704)', () => {
   test('GET /api/tasks carries Access-Control-Allow-Origin', async () => {
     const res = await fetch(`http://127.0.0.1:${srv.port}/api/tasks?project=${TEST_PROJECT_SLUG}`)
     expect(res.status).toBe(200)
-    expect(res.headers.get('access-control-allow-origin')).toBe('*')
+    expect(res.headers.get('access-control-allow-origin')).toBeNull()
   })
 
   test('GET /api/task/:id carries Access-Control-Allow-Origin', async () => {
     const id = getId(srv.svc.createTask({ title: 'CORS task', reporter: 'dev' }))
     const res = await fetch(`http://127.0.0.1:${srv.port}/api/task/${id}`)
     expect(res.status).toBe(200)
-    expect(res.headers.get('access-control-allow-origin')).toBe('*')
+    expect(res.headers.get('access-control-allow-origin')).toBeNull()
   })
 
   test('an /api error response still carries the CORS header', async () => {
     const res = await fetch(`http://127.0.0.1:${srv.port}/api/task/99999`)
     expect(res.status).toBe(404)
-    expect(res.headers.get('access-control-allow-origin')).toBe('*')
+    expect(res.headers.get('access-control-allow-origin')).toBeNull()
   })
 
   test('OPTIONS preflight on /api/tasks and /api/task/:id → 204 with CORS headers', async () => {
@@ -1109,12 +1109,12 @@ describe('CORS on /api/* (#1704)', () => {
       const res = await fetch(`http://127.0.0.1:${srv.port}${path}`, {
         method: 'OPTIONS',
         headers: {
-          origin: 'http://example.com',
+          origin: 'http://localhost:5173',
           'access-control-request-method': 'GET'
         }
       })
       expect(`${path}: ${res.status}`).toBe(`${path}: 204`)
-      expect(res.headers.get('access-control-allow-origin')).toBe('*')
+      expect(res.headers.get('access-control-allow-origin')).toBe('http://localhost:5173')
       expect(res.headers.get('access-control-allow-methods')).toContain('GET')
       expect(res.headers.get('access-control-allow-headers')).toContain('Content-Type')
     }

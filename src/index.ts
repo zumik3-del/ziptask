@@ -4,7 +4,8 @@ import { TaskRepo } from './db/repo'
 import { TaskService, type TaskServiceOptions } from './core/service'
 import { createMcpServer } from './mcp/server'
 import { startHttp } from './server'
-import { CLI_USAGE, parseCliArgs, loadSettings, type CliArgs } from './config'
+import { CLI_USAGE, parseCliArgs, loadSettings, type CliArgs, type Settings } from './config'
+import { DEFAULT_LOG_LEVEL } from './defaults'
 import { createLogger, normalizeError } from './logger'
 import { VERSION } from './version'
 
@@ -27,9 +28,17 @@ if (cli.version) {
 }
 
 const settingsWarnings: Array<{ message: string; fields: Record<string, unknown> }> = []
-const settings = loadSettings({
-  warn: (message, fields) => settingsWarnings.push({ message, fields })
-})
+let settings: Settings
+try {
+  settings = loadSettings({
+    warn: (message, fields) => settingsWarnings.push({ message, fields })
+  })
+} catch (err) {
+  // Settings carry the log level, so a failed load cannot honour it: report the failure at the
+  // default level instead of letting the error escape as a raw stack trace.
+  createLogger('app', DEFAULT_LOG_LEVEL).error('configuration failed', err)
+  process.exit(1)
+}
 const logger = createLogger('app', settings.logging.level)
 for (const { message, fields } of settingsWarnings) logger.warn(message, fields)
 
@@ -73,6 +82,9 @@ try {
       dbPath: settings.dbPath,
       maxSessions: settings.http.maxSessions,
       sessionTtlMs: settings.http.sessionTtlMs,
+      allowedHosts: settings.http.allowedHosts,
+      allowedOrigins: settings.http.allowedOrigins,
+      allowNonLoopbackBind: settings.http.allowNonLoopbackBind,
       logger,
       onShutdown: () => closeDatabase(db)
     })
