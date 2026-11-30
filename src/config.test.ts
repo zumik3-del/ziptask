@@ -957,6 +957,172 @@ describe('host and origin allowlist resolution (#2738)', () => {
   })
 })
 
+describe('bind refusal hint and unusable allowlist entries (#2767)', () => {
+  const REFUSAL_PREFIX = 'refusing to bind non-loopback host'
+
+  test('a concrete non-loopback host is still refused with itself as the example entry', () => {
+    const message = nonLoopbackBindRefusal('10.0.0.5', [], false)
+    expect(message).toContain(REFUSAL_PREFIX)
+    expect(message).toContain('set http.allowedHosts (e.g. ["10.0.0.5"])')
+  })
+
+  test('a wildcard bind is refused without pointing at the wildcard as an allowed host', () => {
+    for (const host of ['0.0.0.0', '::', '[::]']) {
+      const message = nonLoopbackBindRefusal(host, [], false) ?? ''
+      expect(message).toContain(`${REFUSAL_PREFIX} '${host}'`)
+      expect(message).toContain('client-facing hostnames')
+      expect(message).not.toContain(`["${host}"]`)
+      expect(message).not.toContain('e.g.')
+      expect(message).toContain('http.allowNonLoopbackBind: true')
+    }
+  })
+
+  test('the wildcard case is decided by the bound address, not by its spelling', () => {
+    expect(nonLoopbackBindRefusal(' 0.0.0.0 ', [], false)).not.toContain('e.g.')
+    expect(nonLoopbackBindRefusal('0:0:0:0:0:0:0:0', [], false)).not.toContain('e.g.')
+    expect(nonLoopbackBindRefusal('0.0.0.1', [], false)).toContain('e.g. ["0.0.0.1"]')
+  })
+
+  test('a settings.json host entry with a scheme or path is dropped and reported', () => {
+    const warnings: Array<{ message: string; fields: Record<string, unknown> }> = []
+    const settingsPath = writeSettingsJson(testDir, {
+      http: {
+        allowedHosts: ['http://example.com', 'app.example.com', 'https://example.com/#/app']
+      }
+    })
+    const s = loadSettings({
+      path: settingsPath,
+      env: {},
+      argv: [],
+      warn: (message, fields) => warnings.push({ message, fields })
+    })
+    expect(s.http.allowedHosts).toEqual(['app.example.com'])
+    expect(warnings).toEqual([
+      {
+        message: 'ignoring unusable http.allowedHosts entry',
+        fields: { value: 'http://example.com' }
+      },
+      {
+        message: 'ignoring unusable http.allowedHosts entry',
+        fields: { value: 'https://example.com/#/app' }
+      }
+    ])
+  })
+
+  test('the same host entries are dropped and reported from the env variable', () => {
+    const warnings: Array<{ message: string; fields: Record<string, unknown> }> = []
+    const s = loadSettings({
+      env: {
+        ZIPTASK_HTTP_ALLOWED_HOSTS: 'http://example.com, app.example.com, https://example.com/#/app'
+      },
+      argv: [],
+      warn: (message, fields) => warnings.push({ message, fields })
+    })
+    expect(s.http.allowedHosts).toEqual(['app.example.com'])
+    expect(warnings).toEqual([
+      {
+        message: 'ignoring unusable http.allowedHosts entry',
+        fields: { value: 'http://example.com' }
+      },
+      {
+        message: 'ignoring unusable http.allowedHosts entry',
+        fields: { value: 'https://example.com/#/app' }
+      }
+    ])
+  })
+
+  test('a settings.json origin entry with a path is dropped and reported', () => {
+    const warnings: Array<{ message: string; fields: Record<string, unknown> }> = []
+    const settingsPath = writeSettingsJson(testDir, {
+      http: {
+        allowedOrigins: ['https://example.com/app', 'https://app.example.com', 'localhost:5173']
+      }
+    })
+    const s = loadSettings({
+      path: settingsPath,
+      env: {},
+      argv: [],
+      warn: (message, fields) => warnings.push({ message, fields })
+    })
+    expect(s.http.allowedOrigins).toEqual(['app.example.com', 'localhost'])
+    expect(warnings).toEqual([
+      {
+        message: 'ignoring unusable http.allowedOrigins entry',
+        fields: { value: 'https://example.com/app' }
+      }
+    ])
+  })
+
+  test('a path origin entry from the env variable is dropped and reported too', () => {
+    const warnings: Array<{ message: string; fields: Record<string, unknown> }> = []
+    const s = loadSettings({
+      env: {
+        ZIPTASK_HTTP_ALLOWED_ORIGINS:
+          'https://example.com/app,https://app.example.com,moz-extension://*'
+      },
+      argv: [],
+      warn: (message, fields) => warnings.push({ message, fields })
+    })
+    expect(s.http.allowedOrigins).toEqual(['app.example.com', 'moz-extension://*'])
+    expect(warnings).toEqual([
+      {
+        message: 'ignoring unusable http.allowedOrigins entry',
+        fields: { value: 'https://example.com/app' }
+      }
+    ])
+  })
+
+  test('an origin fragment is not a path, so it normalizes to its host without a warning', () => {
+    const warnings: string[] = []
+    const s = loadSettings({
+      env: { ZIPTASK_HTTP_ALLOWED_ORIGINS: 'https://example.com/#/app' },
+      argv: [],
+      warn: (message) => warnings.push(message)
+    })
+    expect(s.http.allowedOrigins).toEqual(['example.com'])
+    expect(warnings).toEqual([])
+  })
+
+  test('usable entries, the loopback union and the wildcard are unaffected and unwarned', () => {
+    const warnings: string[] = []
+    const settingsPath = writeSettingsJson(testDir, {
+      http: { allowedHosts: [' Example.COM:443 ', '*', ''], allowedOrigins: ['http://example.com'] }
+    })
+    const s = loadSettings({
+      path: settingsPath,
+      env: {},
+      argv: [],
+      warn: (message) => warnings.push(message)
+    })
+    expect(s.http.allowedHosts).toEqual(['example.com'])
+    expect(s.http.allowedOrigins).toEqual(['example.com'])
+    expect(resolveAllowedHosts(s.http.allowedHosts)).toEqual([
+      'localhost',
+      '127.0.0.1',
+      '[::1]',
+      'example.com'
+    ])
+    expect(warnings).toEqual([])
+  })
+
+  test('a dropped entry no longer lifts the bind refusal, a surviving one does', () => {
+    const settingsPath = writeSettingsJson(testDir, {
+      http: { allowedHosts: ['http://example.com'] }
+    })
+    const dropped = loadSettings({ path: settingsPath, env: {}, argv: [] })
+    expect(dropped.http.allowedHosts).toEqual([])
+    expect(nonLoopbackBindRefusal('0.0.0.0', dropped.http.allowedHosts, false)).toContain(
+      REFUSAL_PREFIX
+    )
+
+    const survivor = loadSettings({
+      env: { ZIPTASK_HTTP_ALLOWED_HOSTS: 'app.example.com' },
+      argv: []
+    })
+    expect(nonLoopbackBindRefusal('0.0.0.0', survivor.http.allowedHosts, false)).toBeNull()
+  })
+})
+
 describe('non-loopback bind refusal (#2738)', () => {
   test('every loopback spelling is accepted without a list or an opt-in', () => {
     for (const host of ['127.0.0.1', 'localhost', '::1', '[::1]', ' LOCALHOST ']) {
