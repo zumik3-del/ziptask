@@ -1150,20 +1150,20 @@ describe('CORS on /api/* (#1704)', () => {
     srv.stop()
   })
 
-  test('GET /api/tasks carries Access-Control-Allow-Origin', async () => {
+  test('GET /api/tasks without an Origin carries no Access-Control-Allow-Origin', async () => {
     const res = await fetch(`http://127.0.0.1:${srv.port}/api/tasks?project=${TEST_PROJECT_SLUG}`)
     expect(res.status).toBe(200)
     expect(res.headers.get('access-control-allow-origin')).toBeNull()
   })
 
-  test('GET /api/task/:id carries Access-Control-Allow-Origin', async () => {
+  test('GET /api/task/:id without an Origin carries no Access-Control-Allow-Origin', async () => {
     const id = getId(srv.svc.createTask({ title: 'CORS task', reporter: 'dev' }))
     const res = await fetch(`http://127.0.0.1:${srv.port}/api/task/${id}`)
     expect(res.status).toBe(200)
     expect(res.headers.get('access-control-allow-origin')).toBeNull()
   })
 
-  test('an /api error response still carries the CORS header', async () => {
+  test('an /api error response without an Origin carries no CORS header', async () => {
     const res = await fetch(`http://127.0.0.1:${srv.port}/api/task/99999`)
     expect(res.status).toBe(404)
     expect(res.headers.get('access-control-allow-origin')).toBeNull()
@@ -1472,6 +1472,99 @@ describe('Host and Origin guard (#2738)', () => {
     expect(res.status).toBe(403)
     expect(jsonBody(res)).toEqual({ error: 'FORBIDDEN: invalid origin' })
     expect(res.headers['access-control-allow-origin']).toBeUndefined()
+  })
+
+  // Exact hostname equality, not a prefix or substring test: every value below carries a loopback
+  // name or address but resolves elsewhere, so a loosened matcher would admit it.
+  test('a Host that only shares a loopback prefix is 403', async () => {
+    const rejectedHosts = [
+      'localhost.evil.example',
+      '127.0.0.1.nip.io',
+      'localhost@evil.com',
+      '[::1]:80@evil.com',
+      '[::1].evil.example'
+    ]
+    for (const host of rejectedHosts) {
+      const res = await rawHttp(srv.port, '/health', { headers: { host } })
+      expect(`${host}: ${res.status}`).toBe(`${host}: 403`)
+      expect(`${host}: ${JSON.stringify(jsonBody(res))}`).toBe(
+        `${host}: ${JSON.stringify({ error: 'FORBIDDEN: invalid host' })}`
+      )
+      expectNoCors(res)
+    }
+  })
+
+  test('the null Origin, a wildcard Origin and a loopback-prefixed Origin are 403 on /api', async () => {
+    for (const origin of ['null', 'https://*', 'http://localhost.evil.example']) {
+      const res = await rawHttp(srv.port, `/api/tasks?project=${TEST_PROJECT_SLUG}`, {
+        headers: { host: LOCAL_HOST, origin }
+      })
+      expect(`${origin}: ${res.status}`).toBe(`${origin}: 403`)
+      expect(`${origin}: ${JSON.stringify(jsonBody(res))}`).toBe(
+        `${origin}: ${JSON.stringify({ error: 'FORBIDDEN: invalid origin' })}`
+      )
+      expect(res.headers['access-control-allow-origin']).toBeUndefined()
+    }
+  })
+
+  test('/mcp answers the null Origin, a wildcard Origin and a loopback-prefixed Origin with 403', async () => {
+    const rejectedOrigins: Array<[string, string]> = [
+      ['null', 'Invalid Origin header: null'],
+      ['https://*', 'Invalid Origin: *'],
+      ['http://localhost.evil.example', 'Invalid Origin: localhost.evil.example']
+    ]
+    for (const [origin, message] of rejectedOrigins) {
+      const res = await rawHttp(srv.port, '/mcp', {
+        method: 'POST',
+        headers: { host: LOCAL_HOST, origin, 'content-type': 'application/json' },
+        body: MCP_INITIALIZE
+      })
+      expect(`${origin}: ${res.status}`).toBe(`${origin}: 403`)
+      expect(jsonBody(res)).toEqual({
+        jsonrpc: '2.0',
+        error: { code: -32000, message },
+        id: null
+      })
+      expectNoCors(res)
+    }
+  })
+
+  test('configured http://* and https://* origins are dropped and widen nothing', async () => {
+    const wildcarded = startTestServer({ allowedOrigins: ['http://*', 'https://*'] })
+    try {
+      const header = await rawHttp(wildcarded.port, `/api/tasks?project=${TEST_PROJECT_SLUG}`, {
+        headers: { host: LOCAL_HOST, origin: 'https://*' }
+      })
+      expect(header.status).toBe(403)
+
+      const site = await rawHttp(wildcarded.port, `/api/tasks?project=${TEST_PROJECT_SLUG}`, {
+        headers: { host: LOCAL_HOST, origin: 'https://evil.example' }
+      })
+      expect(site.status).toBe(403)
+      expect(site.headers['access-control-allow-origin']).toBeUndefined()
+
+      const loopback = await rawHttp(wildcarded.port, `/api/tasks?project=${TEST_PROJECT_SLUG}`, {
+        headers: { host: LOCAL_HOST, origin: LOCALHOST_ORIGIN }
+      })
+      expect(loopback.status).toBe(200)
+      expect(loopback.headers['access-control-allow-origin']).toBe(LOCALHOST_ORIGIN)
+    } finally {
+      wildcarded.stop()
+    }
+  })
+
+  test('an IPv6 loopback Host is admitted with a port and bare', async () => {
+    const withPort = await rawHttp(srv.port, '/health', {
+      headers: { host: `[::1]:${srv.port}` }
+    })
+    expect(withPort.status).toBe(200)
+    expect(jsonBody(withPort)).toEqual({ ok: true, version: VERSION })
+
+    const bare = await rawHttp(srv.port, `/api/tasks?project=${TEST_PROJECT_SLUG}`, {
+      headers: { host: '[::1]', origin: 'http://[::1]:5173' }
+    })
+    expect(bare.status).toBe(200)
+    expect(bare.headers['access-control-allow-origin']).toBe('http://[::1]:5173')
   })
 
   test('/mcp answers a disallowed Host with the SDK JSON-RPC body and no CORS headers', async () => {
