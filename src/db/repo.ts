@@ -12,6 +12,7 @@ import {
   type TaskStatus
 } from '../core/tasks'
 import type {
+  CandidateRow,
   CommentRow,
   ChildStatusCounts,
   CreatedTask,
@@ -169,11 +170,7 @@ export class TaskRepo implements Store {
     return { rows: rows.map(toTask), total }
   }
 
-  queuedCandidates(
-    limit: number,
-    projectId: number,
-    offset?: number
-  ): Array<Pick<Task, 'id' | 'depends_on'>> {
+  queuedCandidates(limit: number, projectId: number, offset?: number): CandidateRow[] {
     const n = clampLimit(limit, 0)
     const o = clampCursor(offset ?? 0, 0)
     // INDEXED BY only matches when the partial index's predicate is in the statement text: a bind
@@ -187,7 +184,7 @@ export class TaskRepo implements Store {
        ORDER BY ${PRIORITY_ORDER_SQL}, t.created_at ASC, t.id ASC
        LIMIT ? OFFSET ?`
       )
-      .all(projectId, n, o) as Array<Pick<Task, 'id' | 'depends_on'>>
+      .all(projectId, n, o) as CandidateRow[]
   }
 
   depsOf(id: number): string | null {
