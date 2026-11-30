@@ -1,13 +1,14 @@
 import {
   WebStandardStreamableHTTPServerTransport,
+  createMcpHandler,
   hostHeaderValidationResponse,
+  isLegacyRequest,
   originValidationResponse,
+  readRequestBody,
   validateHostHeader,
   validateOriginHeader
 } from '@modelcontextprotocol/server'
-import type { EventStore } from '@modelcontextprotocol/server'
-import { readRequestBody, createMcpHandler, isLegacyRequest } from '@modelcontextprotocol/server'
-import type { JSONRPCMessage } from '@modelcontextprotocol/server'
+import type { EventStore, JSONRPCMessage } from '@modelcontextprotocol/server'
 import type { TaskService } from './core/service'
 import { formatError } from './core/result'
 import { TASK_STATUS_VALUES } from './core/tasks'
@@ -269,8 +270,6 @@ function handleTaskView(svc: TaskService, pathname: string): Response {
   })
 }
 
-export { isLoopbackHost } from './config'
-
 const FORBIDDEN_INVALID_HOST = { error: 'FORBIDDEN: invalid host' }
 const FORBIDDEN_INVALID_ORIGIN = { error: 'FORBIDDEN: invalid origin' }
 const LOGGED_HEADER_VALUE_MAX = 200
@@ -282,36 +281,45 @@ function truncateLoggedValue(value: string | null): string {
     : value
 }
 
-// The guard must run before req.url is parsed — its authority comes from the attacker-controlled
-// Host header — so the /mcp response shape is decided from the raw URL string instead.
-function requestsMcp(rawUrl: string): boolean {
-  const schemeEnd = rawUrl.indexOf('://')
-  const pathStart = schemeEnd === -1 ? 0 : rawUrl.indexOf('/', schemeEnd + 3)
-  if (pathStart === -1) return false
-  return rawUrl.slice(pathStart).split(/[?#]/, 1)[0] === '/mcp'
-}
-
 function originOf(req: Request): string | null {
   const origin = req.headers.get('origin')
   return origin === null || origin === '' ? null : origin
 }
 
-// Transport-level guard: it runs before req.url is parsed and before any route reads a body or
-// touches the session registry, so a rejected request consumes neither a session slot nor a
-// reservation. Host is checked before Origin.
+const MCP_PATH = '/mcp'
+
+// Total by design: the guard this feeds runs before req.url is parsed, and the Host header it
+// validates is attacker-controlled, so a value Bun cannot serialize (an out-of-range port, say)
+// must fall through to the generic 403 body instead of throwing.
+function pathnameOf(req: Request): string {
+  try {
+    return new URL(req.url).pathname
+  } catch {
+    return ''
+  }
+}
+
+function isMcpPath(pathname: string): boolean {
+  return pathname === MCP_PATH
+}
+
+// Transport-level guard: it runs before any route reads a body or touches the session registry, so
+// a rejected request consumes neither a session slot nor a reservation. Host is checked before
+// Origin.
 function transportRejection(
   req: Request,
   allowedHosts: string[],
   allowedOrigins: string[],
   logger: Logger
 ): Response | undefined {
-  const isMcp = requestsMcp(req.url)
   const host = validateHostHeader(req.headers.get('host'), allowedHosts)
   if (!host.ok) {
     logger.warn('http request rejected: invalid host', {
       host: truncateLoggedValue(req.headers.get('host'))
     })
-    const sdkResponse = isMcp ? hostHeaderValidationResponse(req, allowedHosts) : undefined
+    const sdkResponse = isMcpPath(pathnameOf(req))
+      ? hostHeaderValidationResponse(req, allowedHosts)
+      : undefined
     return sdkResponse ?? Response.json(FORBIDDEN_INVALID_HOST, { status: 403 })
   }
   const origin = validateOriginHeader(req.headers.get('origin'), allowedOrigins)
@@ -319,10 +327,28 @@ function transportRejection(
     logger.warn('http request rejected: invalid origin', {
       origin: truncateLoggedValue(req.headers.get('origin'))
     })
-    const sdkResponse = isMcp ? originValidationResponse(req, allowedOrigins) : undefined
+    const sdkResponse = isMcpPath(pathnameOf(req))
+      ? originValidationResponse(req, allowedOrigins)
+      : undefined
     return sdkResponse ?? Response.json(FORBIDDEN_INVALID_ORIGIN, { status: 403 })
   }
   return undefined
+}
+
+const activeShutdowns = new Set<() => void>()
+let signalHandlersInstalled = false
+
+// Signal hooks are process-wide, so they are installed once and shared: every extra startHttp would
+// otherwise stack another pair of listeners that outlive the server they belong to.
+function installSignalHandlers(): void {
+  if (signalHandlersInstalled) return
+  signalHandlersInstalled = true
+  const onSignal = () => {
+    for (const shutdown of [...activeShutdowns]) shutdown()
+    process.exit(0)
+  }
+  process.on('SIGINT', onSignal)
+  process.on('SIGTERM', onSignal)
 }
 
 export function startHttp(opts: StartHttpOptions) {
@@ -350,7 +376,9 @@ export function startHttp(opts: StartHttpOptions) {
     maxRequestBodySize: DEFAULT_HTTP_MAX_BODY_BYTES
   })
 
+  // Housekeeping only: an unref()ed sweeper must not keep the process alive on its own.
   const cleanup = setInterval(() => registry.sweep(), SESSION_CLEANUP_INTERVAL_MS)
+  cleanup.unref()
 
   const server = Bun.serve({
     port,
@@ -381,7 +409,7 @@ export function startHttp(opts: StartHttpOptions) {
           return withCors(new Response('Not Found', { status: 404 }), corsOrigin)
         }
 
-        if (url.pathname !== '/mcp') {
+        if (!isMcpPath(url.pathname)) {
           return new Response('Not Found', { status: 404 })
         }
 
@@ -465,16 +493,26 @@ export function startHttp(opts: StartHttpOptions) {
     }
   })
 
+  const closeServer = server.stop.bind(server)
+
   const shutdown = () => {
+    activeShutdowns.delete(shutdown)
     clearInterval(cleanup)
     registry.closeAll()
-    server.stop(true)
+    closeServer(true)
     onShutdown?.()
-    process.exit(0)
   }
 
-  process.on('SIGINT', shutdown)
-  process.on('SIGTERM', shutdown)
+  // A direct stop must release the sweeper and the shutdown hook as well; both outlive the server
+  // object otherwise, and the shared signal handler would keep calling into a dead instance.
+  server.stop = (closeActiveConnections?: boolean) => {
+    activeShutdowns.delete(shutdown)
+    clearInterval(cleanup)
+    return closeServer(closeActiveConnections)
+  }
+
+  activeShutdowns.add(shutdown)
+  installSignalHandlers()
 
   svcLogger.info('ziptask started', {
     version: VERSION,
