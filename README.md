@@ -179,7 +179,7 @@ The public task API is MCP, exposed at `POST`/`GET`/`DELETE` `/mcp`, alongside `
 bun run dev                # HTTP server under --watch
 bun test                   # unit tests (per-test temp DBs)
 bunx tsc --noEmit          # type check
-bun run lint               # biome check src/ scripts/ (lint + format check)
+bun run lint               # biome check src/ scripts/ deploy/ (lint + format check)
 bun run format             # biome format --write src/ scripts/
 bun run check:boundaries   # mcp -> core -> db import direction (CI gate)
 bun run src/smoke.ts       # MCP end-to-end over HTTP (ephemeral port + temp DB)

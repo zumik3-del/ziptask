@@ -190,6 +190,9 @@ export type TestServerOpts = {
   sessionTtlMs?: number
   maxSessions?: number
   host?: string
+  allowedHosts?: string[]
+  allowedOrigins?: string[]
+  allowNonLoopbackBind?: boolean
 }
 
 export type TestServer = {
@@ -212,6 +215,9 @@ export function startTestServer(opts: TestServerOpts = {}): TestServer {
     port: 0,
     host: opts.host ?? '127.0.0.1',
     dbPath,
+    allowedHosts: opts.allowedHosts ?? [],
+    allowedOrigins: opts.allowedOrigins ?? [],
+    allowNonLoopbackBind: opts.allowNonLoopbackBind ?? false,
     logger
   }
   if (opts.sessionTtlMs !== undefined) httpOpts.sessionTtlMs = opts.sessionTtlMs

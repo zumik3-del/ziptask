@@ -8,7 +8,10 @@
   "autoClaimCeiling": 10000,
   "http": {
     "maxSessions": 100,
-    "sessionTtlMs": 3600000
+    "sessionTtlMs": 3600000,
+    "allowedHosts": [],
+    "allowedOrigins": [],
+    "allowNonLoopbackBind": false
   },
   "defaults": {
     "priority": "p2",
