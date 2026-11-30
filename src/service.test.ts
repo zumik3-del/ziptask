@@ -13,6 +13,7 @@ import {
   MAX_TITLE_LENGTH
 } from './core/tasks'
 import { ok } from './core/result'
+import { DEFAULT_REPORTER } from './defaults'
 import type { Store, SvcResult } from './core/types'
 import { TaskRepo } from './db/repo'
 import { TaskService } from './core/service'
@@ -348,6 +349,73 @@ describe('auto-claim ceiling (#105)', () => {
     const freeId = createTaskRow({ title: 'Free', reporter: 'dev' })
     const res = handleClaimTask(svc, { agent: 'agent-1' })
     expect(json(res).id).toBe(freeId)
+  })
+})
+
+describe('auto-claim retry on a lost compare-and-swap (#2764)', () => {
+  test('a lost CAS on the first ready candidate claims the next one', () => {
+    const first = createTaskRow({ title: 'First', reporter: 'dev' })
+    const second = createTaskRow({ title: 'Second', reporter: 'dev' })
+    const origMarkClaimed = repo.markClaimed.bind(repo)
+    let attempts = 0
+    repo.markClaimed = (id, version, agent, leaseUntil, now) => {
+      attempts += 1
+      return attempts === 1 ? 0 : origMarkClaimed(id, version, agent, leaseUntil, now)
+    }
+
+    const res = handleClaimTask(svc, { agent: 'agent-1' })
+    expect(res.isError).toBeUndefined()
+    expect(json(res).id).toBe(second)
+    expect(attempts).toBe(2)
+    expect(getTaskRow(db, first).status).toBe('queued')
+    expect(getTaskRow(db, first).assignee).toBeNull()
+    expect(getTaskRow(db, second).assignee).toBe('agent-1')
+  })
+
+  test('every ready candidate losing the race answers CONFLICT after a bounded walk', () => {
+    const ids: number[] = []
+    for (let i = 0; i < 5; i++) ids.push(createTaskRow({ title: `Racer ${i}`, reporter: 'dev' }))
+    let attempts = 0
+    repo.markClaimed = () => {
+      attempts += 1
+      return 0
+    }
+
+    const res = handleClaimTask(svc, { agent: 'agent-1' })
+    expect(res.isError).toBe(true)
+    expect(text(res)).toBe('CONFLICT: version mismatch')
+    expect(attempts).toBe(3)
+    for (const id of ids) {
+      expect(getTaskRow(db, id).status).toBe('queued')
+      expect(getTaskRow(db, id).assignee).toBeNull()
+    }
+    const claims = db.query("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'claim'").get() as {
+      n: number
+    }
+    expect(claims.n).toBe(0)
+  })
+
+  test('an empty queue still answers EMPTY', () => {
+    const res = handleClaimTask(svc, { agent: 'agent-1' })
+    expect(res.isError).toBe(true)
+    expect(text(res)).toBe('EMPTY: no claimable tasks')
+  })
+
+  test('a named task is single-shot: one lost CAS answers CONFLICT with no fallback', () => {
+    const named = createTaskRow({ title: 'Named', reporter: 'dev' })
+    const other = createTaskRow({ title: 'Other', reporter: 'dev' })
+    let attempts = 0
+    repo.markClaimed = () => {
+      attempts += 1
+      return 0
+    }
+
+    const res = handleClaimTask(svc, { agent: 'agent-1', task_id: named })
+    expect(res.isError).toBe(true)
+    expect(text(res)).toBe('CONFLICT: version mismatch')
+    expect(attempts).toBe(1)
+    expect(getTaskRow(db, other).status).toBe('queued')
+    expect(getTaskRow(db, other).assignee).toBeNull()
   })
 })
 
@@ -783,6 +851,43 @@ describe('reporter/assignee length guards in createTask (#811)', () => {
     expect(text(res)).toBe(
       'INVALID: assignee is refused at creation: a task holds a lease only from in_progress'
     )
+  })
+})
+
+// #2764: the MCP schema accepts '' for reporter, so an explicitly blank name reaches the service.
+// Blank is not a name: the guard and the stored row resolve it to the configured default, so a
+// whitespace reporter never lands in a row and a too-long default is refused instead of stored.
+describe('a blank reporter resolves to the configured default (#2764)', () => {
+  const LONG_DEFAULT = 'a'.repeat(MAX_AGENT_LENGTH + 1)
+
+  test("reporter '' stores the default", () => {
+    const id = json(handleCreateTask(svc, { title: 'Blank', reporter: '' })).id
+    expect(getTaskRow(db, id).reporter).toBe(DEFAULT_REPORTER)
+  })
+
+  test('a whitespace-only reporter stores the default', () => {
+    const id = json(handleCreateTask(svc, { title: 'Spaces', reporter: '   ' })).id
+    expect(getTaskRow(db, id).reporter).toBe(DEFAULT_REPORTER)
+  })
+
+  test('an explicit reporter is stored unchanged', () => {
+    const id = json(handleCreateTask(svc, { title: 'Named', reporter: 'dev' })).id
+    expect(getTaskRow(db, id).reporter).toBe('dev')
+  })
+
+  test('the guard validates the resolved default, not the blank input', () => {
+    const configured = new TaskService(repo, { defaultReporter: LONG_DEFAULT, scope: 'test' })
+    const res = handleCreateTask(configured, { title: 'Blank', reporter: '' })
+    expect(res.isError).toBe(true)
+    expect(text(res)).toBe('INVALID: reporter too long')
+    const tasks = db.query('SELECT COUNT(*) AS n FROM tasks').get() as { n: number }
+    expect(tasks.n).toBe(0)
+  })
+
+  test('a long default never rejects an explicit reporter', () => {
+    const configured = new TaskService(repo, { defaultReporter: LONG_DEFAULT, scope: 'test' })
+    const id = json(handleCreateTask(configured, { title: 'Named', reporter: 'dev' })).id
+    expect(getTaskRow(db, id).reporter).toBe('dev')
   })
 })
 
