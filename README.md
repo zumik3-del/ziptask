@@ -143,7 +143,7 @@ The endpoint has no authentication, so keep it bound to `127.0.0.1` (`ZIPTASK_HO
 
 ## Quick start (from source)
 
-Requires [Bun](https://bun.sh) 1.4.5 — the version CI pins.
+Requires [Bun](https://bun.sh) 1.4.5 — the version pinned in `.bun-version` and consumed by CI.
 
 ```bash
 bun install
@@ -180,7 +180,7 @@ bun run dev                # HTTP server under --watch
 bun test                   # unit tests (per-test temp DBs)
 bunx tsc --noEmit          # type check
 bun run lint               # biome check src/ scripts/ deploy/ (lint + format check)
-bun run format             # biome format --write src/ scripts/
+bun run format             # biome format --write src/ scripts/ deploy/
 bun run check:boundaries   # mcp -> core -> db import direction (CI gate)
 bun run src/smoke.ts       # MCP end-to-end over HTTP (ephemeral port + temp DB)
 ```

@@ -12,7 +12,7 @@
     "build:bin": "bun run scripts/build.ts",
     "test": "bun test",
     "check:boundaries": "bun run scripts/check-boundaries.ts",
-    "format": "biome format --write src/ scripts/",
+    "format": "biome format --write src/ scripts/ deploy/",
     "lint": "bunx biome check src/ scripts/ deploy/"
   },
   "dependencies": {
