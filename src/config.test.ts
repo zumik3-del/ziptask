@@ -721,6 +721,58 @@ describe('leaseTtlMin cap', () => {
   })
 })
 
+describe('port bound', () => {
+  const messageOf = (fn: () => unknown): string => {
+    try {
+      fn()
+      return ''
+    } catch (e) {
+      return (e as Error).message
+    }
+  }
+
+  test('0 and 65535 in settings.json are accepted', () => {
+    for (const port of [0, 65535]) {
+      const settingsPath = writeSettingsJson(testDir, { port })
+      expect(loadSettings({ path: settingsPath, env: {}, argv: [] }).port).toBe(port)
+    }
+  })
+
+  test('a settings.json port above 65535 fails validation and names the key', () => {
+    for (const port of [65536, 70000]) {
+      const settingsPath = writeSettingsJson(testDir, { port })
+      const message = messageOf(() => loadSettings({ path: settingsPath, env: {}, argv: [] }))
+      expect(message).toContain('Invalid settings.json')
+      expect(message).toContain('port')
+      expect(message).toContain('<=65535')
+    }
+  })
+
+  test('0 and 65535 from ZIPTASK_PORT are accepted', () => {
+    for (const port of ['0', '65535']) {
+      expect(loadSettings({ env: { ZIPTASK_PORT: port }, argv: [] }).port).toBe(Number(port))
+    }
+  })
+
+  test('a ZIPTASK_PORT above 65535 aborts in the documented env format', () => {
+    for (const port of ['65536', '70000']) {
+      expect(() => loadSettings({ env: { ZIPTASK_PORT: port }, argv: [] })).toThrow(
+        /^Invalid configuration after env overrides: port: Too big: expected number to be <=65535$/
+      )
+    }
+  })
+
+  test('the env bound applies on top of a valid settings.json port', () => {
+    const settingsPath = writeSettingsJson(testDir, { port: 3005 })
+    expect(
+      loadSettings({ path: settingsPath, env: { ZIPTASK_PORT: '65535' }, argv: [] }).port
+    ).toBe(65535)
+    expect(() =>
+      loadSettings({ path: settingsPath, env: { ZIPTASK_PORT: '65536' }, argv: [] })
+    ).toThrow(/^Invalid configuration after env overrides: port: /)
+  })
+})
+
 describe('maxAttempts flow', () => {
   test('loadSettings returns configured maxAttempts from settings.json', () => {
     const settingsPath = writeSettingsJson(testDir, { maxAttempts: 7 })
