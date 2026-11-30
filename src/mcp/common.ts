@@ -38,18 +38,46 @@ export function truncateChars(value: string, maxChars: number | undefined): stri
   return `${points.slice(0, maxChars).join('')}…(+${points.length - maxChars} chars)`
 }
 
+const TASK_FIELD_TABLE = {
+  id: true,
+  title: true,
+  description: true,
+  status: true,
+  priority: true,
+  assignee: true,
+  reporter: true,
+  depends_on: true,
+  attempts: true,
+  max_attempts: true,
+  lease_expires_at: true,
+  version: true,
+  created_at: true,
+  updated_at: true,
+  completed_at: true,
+  epic_id: true,
+  is_epic: true,
+  project: true
+} satisfies Record<keyof Task, true>
+
+export const TASK_FIELDS: readonly string[] = Object.freeze(Object.keys(TASK_FIELD_TABLE))
+
+const TASK_FIELD_SET: ReadonlySet<string> = new Set(TASK_FIELDS)
+
+// `fields` is caller input: resolve it against TASK_FIELDS instead of the task object, so a
+// prototype key (`constructor`, `__proto__`, `toString`) is never read as a field, and return a
+// prototype-free record so a later `picked[f]` lookup cannot read one either. An unknown name is
+// ignored, not an error.
 export function pickFields(
   src: Task,
   fields: string[],
   maxChars?: number
 ): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
+  const out: Record<string, unknown> = Object.create(null)
   for (const f of fields) {
-    if (f in src) {
-      const v = (src as unknown as Record<string, unknown>)[f]
-      if (v !== null && v !== undefined)
-        out[f] = typeof v === 'string' ? truncateChars(v, maxChars) : v
-    }
+    if (!TASK_FIELD_SET.has(f)) continue
+    const v = (src as unknown as Record<string, unknown>)[f]
+    if (v !== null && v !== undefined)
+      out[f] = typeof v === 'string' ? truncateChars(v, maxChars) : v
   }
   return out
 }
@@ -103,9 +131,11 @@ export const DESTRUCTIVE_ANNOTATIONS: ToolAnnotations = Object.freeze({
 })
 
 // One registration seam for every tool: the advertised inputSchema is always
-// z.object(shape).catchall(z.unknown()). Without the catchall the SDK strips an unknown
-// argument before it reaches rejectUnknownArgs, so the INVALID: unknown argument… refusal
-// disappears — keeping the pass-through and the guard here means a new tool cannot forget either.
+// z.object(shape).catchall(z.unknown()). Without the catchall the SDK strips an unknown argument
+// before a handler's rejectUnknownArgs sees it, so the INVALID: unknown argument… refusal
+// disappears — keeping the pass-through here means no tool can quietly regain the stripping
+// behaviour. The guard itself runs in each handler, so it also holds for a direct call and runs
+// exactly once per tool call.
 export type ToolSpec<S extends z.ZodRawShape> = {
   name: string
   description: string
@@ -126,10 +156,6 @@ export function registerTool<S extends z.ZodRawShape>(
       annotations: spec.annotations,
       inputSchema: z.object(spec.shape).catchall(z.unknown())
     },
-    async (args) => {
-      const refusal = rejectUnknownArgs(spec.name, spec.shape, args)
-      if (refusal) return refusal
-      return spec.run(svc, args)
-    }
+    (args) => spec.run(svc, args)
   )
 }
