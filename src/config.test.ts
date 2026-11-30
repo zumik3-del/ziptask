@@ -35,6 +35,7 @@ describe('loadSettings defaults', () => {
     const s = loadSettings({ env: {}, argv: ['node'] })
     expect(s).toEqual({
       dbPath: DEFAULTS.dbPath,
+      sqlite: { ...DEFAULTS.sqlite },
       host: DEFAULTS.host,
       port: DEFAULTS.port,
       leaseTtlMin: DEFAULTS.leaseTtlMin,

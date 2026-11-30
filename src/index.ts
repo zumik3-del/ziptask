@@ -43,7 +43,7 @@ process.on('unhandledRejection', (reason) => {
 })
 
 try {
-  const db = openDatabase(settings.dbPath)
+  const db = openDatabase(settings.dbPath, { synchronous: settings.sqlite.synchronous })
   const serviceOptions: TaskServiceOptions = {
     leaseTtlMin: settings.leaseTtlMin,
     maxAttempts: settings.maxAttempts,
