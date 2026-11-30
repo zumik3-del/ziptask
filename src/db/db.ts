@@ -7,19 +7,39 @@ import { DEFAULT_DB_PATH, SQLITE_BUSY_TIMEOUT_MS } from '../defaults'
 const WAL_SWITCH_ATTEMPTS = 3
 const WAL_SWITCH_RETRY_MS = 100
 
-export function openDatabase(path?: string): Database {
+export const SQLITE_SYNCHRONOUS_MODES = Object.freeze(['FULL', 'NORMAL'] as const)
+export type SqliteSynchronous = (typeof SQLITE_SYNCHRONOUS_MODES)[number]
+export const DEFAULT_SQLITE_SYNCHRONOUS: SqliteSynchronous = 'FULL'
+
+export interface OpenDatabaseOptions {
+  synchronous?: SqliteSynchronous
+}
+
+export function openDatabase(path?: string, options?: OpenDatabaseOptions): Database {
   const dbPath = path ?? DEFAULT_DB_PATH
   mkdirSync(dirname(dbPath), { recursive: true })
   const db = new Database(dbPath)
-  db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`)
-  enableWal(db)
-  db.exec('PRAGMA foreign_keys = ON')
-  applyMigrations(db)
-  return db
+  try {
+    db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`)
+    enableWal(db)
+    db.exec(`PRAGMA synchronous = ${options?.synchronous ?? DEFAULT_SQLITE_SYNCHRONOUS}`)
+    db.exec('PRAGMA foreign_keys = ON')
+    applyMigrations(db)
+    return db
+  } catch (err) {
+    try {
+      db.close()
+    } catch {}
+    throw err
+  }
 }
 
 export function closeDatabase(db: Database): void {
-  db.close()
+  try {
+    db.exec('PRAGMA optimize')
+  } finally {
+    db.close()
+  }
 }
 
 function enableWal(db: Database) {

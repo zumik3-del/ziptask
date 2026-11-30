@@ -1,5 +1,8 @@
 {
   "dbPath": "/var/lib/ziptask/ziptask.db",
+  "sqlite": {
+    "synchronous": "FULL"
+  },
   "host": "127.0.0.1",
   "port": 3005,
   "leaseTtlMin": 45,

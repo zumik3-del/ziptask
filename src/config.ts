@@ -22,10 +22,12 @@ import {
   LEVELS
 } from './defaults'
 import { normalizePriority, MAX_LEASE_TTL_MIN } from './core/tasks'
+import { DEFAULT_SQLITE_SYNCHRONOUS, SQLITE_SYNCHRONOUS_MODES } from './db/db'
 import { PRIORITY_INPUT } from './priority-input'
 
 export const DEFAULTS = Object.freeze({
   dbPath: DEFAULT_DB_PATH,
+  sqlite: { synchronous: DEFAULT_SQLITE_SYNCHRONOUS },
   host: DEFAULT_HOST,
   port: DEFAULT_PORT,
   leaseTtlMin: DEFAULT_LEASE_TTL_MIN,
@@ -54,6 +56,9 @@ const partialGroup = <T extends z.ZodRawShape>(shape: T) => z.object(shape).part
 
 const LEAF = {
   dbPath: z.string(),
+  sqlite: {
+    synchronous: z.enum(SQLITE_SYNCHRONOUS_MODES)
+  },
   host: z.string(),
   port: z.number().int().nonnegative().max(65535),
   leaseTtlMin: z.number().int().positive().max(MAX_LEASE_TTL_MIN),
@@ -80,6 +85,7 @@ const { auditLog, ...leaves } = LEAF
 
 const boundaries = {
   ...leaves,
+  sqlite: partialGroup(LEAF.sqlite),
   http: partialGroup(LEAF.http),
   defaults: partialGroup({
     priority: PRIORITY_INPUT.optional().transform((value) => normalizePriority(value) ?? undefined),
@@ -97,6 +103,7 @@ const SettingsSchema = z
 
 const CompleteSettingsSchema = z.object({
   ...leaves,
+  sqlite: z.object(LEAF.sqlite),
   http: z.object(LEAF.http),
   defaults: z.object({
     priority: PRIORITY_INPUT.transform((value) => normalizePriority(value) ?? DEFAULT_PRIORITY),
@@ -118,6 +125,7 @@ export interface EnvMapping {
 
 export const ENV_MAPPINGS: EnvMapping[] = [
   { env: 'ZIPTASK_DB', path: 'dbPath', type: 'string' },
+  { env: 'ZIPTASK_SQLITE_SYNCHRONOUS', path: 'sqlite.synchronous', type: 'string' },
   { env: 'ZIPTASK_HOST', path: 'host', type: 'string' },
   { env: 'ZIPTASK_PORT', path: 'port', type: 'int' },
   { env: 'ZIPTASK_LEASE_TTL_MIN', path: 'leaseTtlMin', type: 'int' },

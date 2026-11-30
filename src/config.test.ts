@@ -35,6 +35,7 @@ describe('loadSettings defaults', () => {
     const s = loadSettings({ env: {}, argv: ['node'] })
     expect(s).toEqual({
       dbPath: DEFAULTS.dbPath,
+      sqlite: { ...DEFAULTS.sqlite },
       host: DEFAULTS.host,
       port: DEFAULTS.port,
       leaseTtlMin: DEFAULTS.leaseTtlMin,
@@ -770,6 +771,59 @@ describe('port bound', () => {
     expect(() =>
       loadSettings({ path: settingsPath, env: { ZIPTASK_PORT: '65536' }, argv: [] })
     ).toThrow(/^Invalid configuration after env overrides: port: /)
+  })
+})
+
+describe('sqlite.synchronous', () => {
+  test('defaults to FULL', () => {
+    expect(loadSettings({ env: {}, argv: [] }).sqlite.synchronous).toBe('FULL')
+  })
+
+  test('settings.json resolves sqlite.synchronous', () => {
+    const settingsPath = writeSettingsJson(testDir, { sqlite: { synchronous: 'NORMAL' } })
+    expect(loadSettings({ path: settingsPath, env: {}, argv: [] }).sqlite.synchronous).toBe(
+      'NORMAL'
+    )
+  })
+
+  test('ZIPTASK_SQLITE_SYNCHRONOUS resolves both modes', () => {
+    expect(
+      loadSettings({ env: { ZIPTASK_SQLITE_SYNCHRONOUS: 'NORMAL' }, argv: [] }).sqlite.synchronous
+    ).toBe('NORMAL')
+    expect(
+      loadSettings({ env: { ZIPTASK_SQLITE_SYNCHRONOUS: 'FULL' }, argv: [] }).sqlite.synchronous
+    ).toBe('FULL')
+  })
+
+  test('the env var overrides settings.json', () => {
+    const settingsPath = writeSettingsJson(testDir, { sqlite: { synchronous: 'FULL' } })
+    expect(
+      loadSettings({
+        path: settingsPath,
+        env: { ZIPTASK_SQLITE_SYNCHRONOUS: 'NORMAL' },
+        argv: []
+      }).sqlite.synchronous
+    ).toBe('NORMAL')
+  })
+
+  test('an invalid settings.json value is refused and names the key', () => {
+    const settingsPath = writeSettingsJson(testDir, { sqlite: { synchronous: 'TURBO' } })
+    const message = (() => {
+      try {
+        loadSettings({ path: settingsPath, env: {}, argv: [] })
+        return ''
+      } catch (e) {
+        return (e as Error).message
+      }
+    })()
+    expect(message).toContain('Invalid settings.json')
+    expect(message).toContain('synchronous')
+  })
+
+  test('an invalid env value aborts naming the key', () => {
+    expect(() => loadSettings({ env: { ZIPTASK_SQLITE_SYNCHRONOUS: 'TURBO' }, argv: [] })).toThrow(
+      /Invalid configuration after env overrides: sqlite\.synchronous: /
+    )
   })
 })
 
