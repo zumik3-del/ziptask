@@ -139,7 +139,7 @@ When the service is running on the same host, point the client at the HTTP endpo
 }
 ```
 
-The endpoint has no authentication, so keep it bound to `127.0.0.1` (`ZIPTASK_HOST`/`settings.json`). Use a reverse proxy with auth if it must be reachable from other hosts.
+The endpoint has no authentication. A transport-level guard still validates `Host` then `Origin` on every request and answers `403` for a value outside the allowlists: loopback (`localhost`, `127.0.0.1`, `[::1]`) is always allowed, `http.allowedHosts` adds the client-facing names a reverse proxy forwards, and `http.allowedOrigins` adds browser origins; `/api` CORS responses echo the validated `Origin` instead of `*` ([HTTP endpoints](docs/http-endpoints.md#host-and-origin-validation)). A non-loopback `ZIPTASK_HOST` refuses to start until `http.allowedHosts` is non-empty or `http.allowNonLoopbackBind` is `true` (`ZIPTASK_HTTP_ALLOWED_HOSTS`/`ZIPTASK_HTTP_ALLOW_NON_LOOPBACK_BIND`) — breaking for an existing LAN deployment, and a browser UI on a non-loopback origin must be listed in `http.allowedOrigins`, while a non-browser client sends no `Origin` and is unaffected ([Configuration](docs/configuration.md#environment-variables)). With either configured, use a reverse proxy with auth for anything beyond loopback.
 
 ## Quick start (from source)
 
@@ -171,7 +171,7 @@ Layered by carrier, no framework beyond the MCP SDK:
 | Storage | `src/db/` | SQL (bun:sqlite, WAL) + migrations |
 | Entry | `src/index.ts`, `src/server.ts` | Composition root, HTTP transport |
 
-The public task API is MCP, exposed at `POST`/`GET`/`DELETE` `/mcp`, alongside `GET /health` and two experimental REST-style read endpoints, `GET /api/tasks` and `GET /api/task/:id` (the latter kept as an integration endpoint for the subagentix client). No endpoint authenticates. Enumeration is scoped: the enumerating tools require a project slug, while by-id calls stay unscoped — see [Projects](docs/projects.md). See [HTTP endpoints](docs/http-endpoints.md).
+The public task API is MCP, exposed at `POST`/`GET`/`DELETE` `/mcp`, alongside `GET /health` and two experimental REST-style read endpoints, `GET /api/tasks` and `GET /api/task/:id` (the latter kept as an integration endpoint for the subagentix client). No endpoint authenticates; a transport-level guard validates `Host` and `Origin` on every request (loopback-only by default) and a non-loopback bind is refused unless it is configured. Enumeration is scoped: the enumerating tools require a project slug, while by-id calls stay unscoped — see [Projects](docs/projects.md). See [HTTP endpoints](docs/http-endpoints.md).
 
 ## Development
 
