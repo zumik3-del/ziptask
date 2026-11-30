@@ -411,7 +411,7 @@ export function registerTaskTools(server: McpServer, svc: TaskService) {
     name: 'get_task',
     annotations: REAPED_READ_ANNOTATIONS,
     description:
-      'Brief default: id,title,status,priority,blocked_by. More via fields — description, version, project, subtasks (epic roll-up); null fields are omitted. max_field_chars truncates long strings with a …(+N chars) marker. By-id: no project argument.',
+      'Brief default: id,title,status,priority,blocked_by. More via fields — description, version, project, subtasks (epic roll-up); null values and unknown field names are omitted. max_field_chars truncates long strings with a …(+N chars) marker. By-id: no project argument.',
     shape: GET_TASK_SHAPE,
     run: handleGetTask
   })
