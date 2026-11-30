@@ -11,6 +11,7 @@ import {
   handleUpdateStatus
 } from './mcp/task-tools'
 import { handleAddComment, handleGetTimeline } from './mcp/comment-tools'
+import { pickFields } from './mcp/common'
 import {
   createTestDb,
   closeTestDb,
@@ -555,5 +556,48 @@ describe('update_status response shape (F2 #1065 + F3 #1066)', () => {
     )
     expect(Object.keys(res).sort()).toEqual(['id', 'status', 'version'])
     expect(getTaskRow(db, id).attempts).toBe(2)
+  })
+})
+
+describe('picked-field allowlist (#2763)', () => {
+  // `fields` is caller input, so a prototype name must be ignored like any other unknown name and
+  // must never resolve through the task object's prototype.
+  const PROTOTYPE_NAMES = ['__proto__', 'constructor', 'toString']
+  const contractTask = (title: string): number =>
+    json(handleCreateTask(svc, { title, reporter: 'dev', description: 'the contract' }))
+      .id as number
+  const taskView = (id: number) => {
+    const view = svc.getTaskView(id)
+    if (!view.ok) throw new Error('getTaskView failed')
+    return view.data.task
+  }
+
+  test('pickFields keeps only allowlisted names and returns a prototype-free record', () => {
+    const picked = pickFields(taskView(contractTask('PickFields')), [
+      ...PROTOTYPE_NAMES,
+      'description'
+    ])
+    expect(Object.keys(picked)).toEqual(['description'])
+    expect(Object.getPrototypeOf(picked)).toBeNull()
+  })
+
+  test('get_task ignores prototype names and returns only the requested real field', () => {
+    const id = contractTask('GetProto')
+    const res = json(handleGetTask(svc, { id, fields: [...PROTOTYPE_NAMES, 'description'] }))
+    expect(res).toEqual({ description: 'the contract' })
+  })
+
+  test('list_tasks ids pipe renders a prototype-named field as - and keeps the real one', () => {
+    const id = contractTask('PipeProto')
+    const out = text(
+      handleListTasks(svc, { ids: [id], fields: [...PROTOTYPE_NAMES, 'description'] })
+    )
+    expect(out).toBe(`${id}|1|-|-|-|the contract`)
+  })
+
+  test('TASK_FIELDS is exactly the Task keys a stored row exposes', async () => {
+    const { TASK_FIELDS } = await import('./mcp/common')
+    const task = taskView(contractTask('Allowlist'))
+    expect([...TASK_FIELDS].sort()).toEqual(Object.keys(task).sort())
   })
 })
