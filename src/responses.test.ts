@@ -244,6 +244,83 @@ describe('max_field_chars (result size cap)', () => {
   })
 })
 
+describe('batch list_tasks json default field budget', () => {
+  const LONG = 'a'.repeat(5000)
+  const BUDGETED = `${'a'.repeat(4000)}…(+1000 chars)`
+
+  test('a 5000-code-point description comes back capped at 4000 with the …(+N chars) marker', () => {
+    const id = json(
+      handleCreateTask(svc, { title: 'Budget', reporter: 'dev', description: LONG })
+    ).id
+    const res = json(handleListTasks(svc, { ids: [id], fields: ['description'], format: 'json' }))
+    expect(res.tasks[0]).toEqual({ id, code: 1, description: BUDGETED })
+  })
+
+  test('the default budget is per field, so every task in the batch is capped', () => {
+    const a = json(handleCreateTask(svc, { title: 'A', reporter: 'dev', description: LONG })).id
+    const b = json(handleCreateTask(svc, { title: 'B', reporter: 'dev', description: LONG })).id
+    const res = json(handleListTasks(svc, { ids: [a, b], fields: ['description'], format: 'json' }))
+    expect(res.tasks.map((task: any) => task.description)).toEqual([BUDGETED, BUDGETED])
+  })
+
+  test('an explicit max_field_chars above the default returns the full text', () => {
+    const id = json(handleCreateTask(svc, { title: 'Full', reporter: 'dev', description: LONG })).id
+    const res = json(
+      handleListTasks(svc, {
+        ids: [id],
+        fields: ['description'],
+        format: 'json',
+        max_field_chars: 6000
+      })
+    )
+    expect(res.tasks[0].description).toBe(LONG)
+  })
+
+  test('an explicit max_field_chars below the default truncates tighter', () => {
+    const id = json(
+      handleCreateTask(svc, { title: 'Tight', reporter: 'dev', description: LONG })
+    ).id
+    const res = json(
+      handleListTasks(svc, {
+        ids: [id],
+        fields: ['description'],
+        format: 'json',
+        max_field_chars: 10
+      })
+    )
+    expect(res.tasks[0].description).toBe(`aaaaaaaaaa…(+4990 chars)`)
+  })
+
+  test('one code point over the budget is cut with …(+1 chars)', () => {
+    const id = json(
+      handleCreateTask(svc, { title: 'Edge', reporter: 'dev', description: 'b'.repeat(4001) })
+    ).id
+    const res = json(handleListTasks(svc, { ids: [id], fields: ['description'], format: 'json' }))
+    expect(res.tasks[0].description).toBe(`${'b'.repeat(4000)}…(+1 chars)`)
+  })
+
+  test('batch pipe output keeps the explicit-only cap', () => {
+    const id = json(handleCreateTask(svc, { title: 'Pipe', reporter: 'dev', description: LONG })).id
+    const out = text(handleListTasks(svc, { ids: [id], fields: ['description'] }))
+    expect(out).toBe(`${id}|1|${LONG}`)
+  })
+
+  test('filtered list_tasks json keeps the explicit-only cap', () => {
+    json(handleCreateTask(svc, { title: 'Filtered', reporter: 'dev', description: LONG }))
+    const res = json(handleListTasks(svc, { fields: ['id', 'description'] }))
+    expect(res.tasks[0].description).toBe(LONG)
+  })
+
+  test('a description of exactly 4000 code points round-trips byte-identical', () => {
+    const exact = `${'c'.repeat(3997)}|😀\n`
+    const id = json(
+      handleCreateTask(svc, { title: 'Exact', reporter: 'dev', description: exact })
+    ).id
+    const res = json(handleListTasks(svc, { ids: [id], fields: ['description'], format: 'json' }))
+    expect(res.tasks[0].description).toBe(exact)
+  })
+})
+
 describe('create_task description no longer seeds comment (#431)', () => {
   test('description argument does not create a comment row', () => {
     const id = json(

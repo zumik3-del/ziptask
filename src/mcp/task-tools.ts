@@ -16,6 +16,7 @@ import {
   MAX_DESCRIPTION_LENGTH,
   MAX_AGENT_LENGTH,
   MAX_CONTENT_LENGTH,
+  DEFAULT_BATCH_FIELD_CHARS,
   MAX_DEPENDS_ON
 } from '../core/tasks'
 import { PRIORITY_INPUT as BASE_PRIORITY_INPUT } from '../priority-input'
@@ -53,6 +54,10 @@ const MAX_FIELD_CHARS = z
   .max(MAX_DESCRIPTION_LENGTH)
   .optional()
   .describe('truncate each string field to N code points, marker …(+N chars); omitted = full text')
+
+const BATCH_MAX_FIELD_CHARS = MAX_FIELD_CHARS.describe(
+  'truncate each string field to N code points, …(+N chars); omitted = full text, batch json 4000'
+)
 
 const BATCH_FORMAT = z
   .enum(['pipe', 'json'])
@@ -123,7 +128,7 @@ const LIST_TASKS_SHAPE = {
   is_epic: z.boolean().optional(),
   ids: z.array(TaskId).max(MAX_RESULT_LIMIT).optional(),
   format: BATCH_FORMAT,
-  max_field_chars: MAX_FIELD_CHARS,
+  max_field_chars: BATCH_MAX_FIELD_CHARS,
   project: PROJECT_ARG
 }
 
@@ -269,13 +274,14 @@ export function handleListTasks(
       svc.getTasksByIds(args.ids),
       ({ items }) => {
         if (args.format === 'json') {
+          const maxChars = args.max_field_chars ?? DEFAULT_BATCH_FIELD_CHARS
           const tasks = items.map(({ id, task }) =>
             task === null
               ? { id, code: statusToCode('not_found') }
               : {
                   id,
                   code: statusToCode(task.status),
-                  ...pickFields(task, fields, args.max_field_chars)
+                  ...pickFields(task, fields, maxChars)
                 }
           )
           return jsonResult({ tasks, total: items.length })
@@ -420,7 +426,7 @@ export function registerTaskTools(server: McpServer, svc: TaskService) {
     name: 'list_tasks',
     annotations: REAPED_READ_ANNOTATIONS,
     description:
-      'Filters: assignee,status,updated_since(ms),epic_id(children),is_epic; `project` is required unless `ids` is non-empty. Batch `ids` ignores filters and keeps request order: pipe `id|code|<fields...>` (`-` for null or unknown) or `format:"json"` — use json for description, pipe escaping rewrites | and newlines. description only via fields; max_field_chars truncates.',
+      'Filters: assignee,status,updated_since(ms),epic_id(children),is_epic; `project` is required unless `ids` is non-empty. Batch `ids` ignores filters and keeps request order: pipe `id|code|<fields...>` (`-` for null or unknown) or `format:"json"` — use json for description, pipe escaping rewrites | and newlines. description only via fields; max_field_chars truncates (batch json default 4000).',
     shape: LIST_TASKS_SHAPE,
     run: handleListTasks
   })

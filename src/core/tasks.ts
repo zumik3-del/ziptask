@@ -253,6 +253,7 @@ export const MAX_TITLE_LENGTH = 200
 export const MAX_AGENT_LENGTH = 200
 export const MAX_CONTENT_LENGTH = 10000
 export const MAX_DESCRIPTION_LENGTH = 20000
+export const DEFAULT_BATCH_FIELD_CHARS = 4000
 export const MAX_DEPENDS_ON = 100
 export const MAX_RESULT_LIMIT = 1000
 export const MAX_LEASE_TTL_MIN = 1440
