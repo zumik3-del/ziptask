@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, spyOn } from 'bun:test'
 import type { Database } from 'bun:sqlite'
+import { request as httpRequest } from 'node:http'
 import { Client } from '@modelcontextprotocol/client'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import type { TaskService } from './core/service'
@@ -24,6 +25,70 @@ function getId(result: ReturnType<TaskService['createTask']>): number {
 function getVersion(db: Database, id: number): number {
   return (db.query('SELECT version FROM tasks WHERE id = ?').get(id) as { version: number }).version
 }
+
+type RawResponse = {
+  status: number
+  headers: Record<string, string | string[] | undefined>
+  body: string
+}
+
+// Bun's fetch refuses a custom Host header, so the guard cases go over a raw node:http request.
+function rawHttp(
+  port: number,
+  path: string,
+  opts: { method?: string; headers?: Record<string, string>; body?: string } = {}
+): Promise<RawResponse> {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const req = httpRequest(
+      {
+        host: '127.0.0.1',
+        port,
+        path,
+        method: opts.method ?? 'GET',
+        headers: opts.headers ?? {},
+        setHost: false
+      },
+      (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (chunk: Buffer) => chunks.push(chunk))
+        res.on('end', () => {
+          settled = true
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString('utf8')
+          })
+        })
+      }
+    )
+    req.on('error', (error) => {
+      if (!settled) {
+        settled = true
+        reject(error)
+      }
+    })
+    if (opts.body !== undefined) req.write(opts.body)
+    req.end()
+  })
+}
+
+function jsonBody(res: RawResponse): unknown {
+  return JSON.parse(res.body)
+}
+
+const LOCALHOST_ORIGIN = 'http://localhost:5173'
+const LOCAL_HOST = '127.0.0.1'
+const MCP_INITIALIZE = JSON.stringify({
+  jsonrpc: '2.0',
+  id: 1,
+  method: 'initialize',
+  params: {
+    protocolVersion: '2025-06-18',
+    capabilities: {},
+    clientInfo: { name: 'guard-test', version: '1.0.0' }
+  }
+})
 
 describe('GET /api/task/:id HTTP endpoint', () => {
   let srv: TestServer
@@ -1283,6 +1348,298 @@ describe('request body size limit (#1704)', () => {
       expect(res.headers.get('access-control-allow-methods')).toBeNull()
       expect(res.headers.get('access-control-allow-headers')).toBeNull()
       await res.text()
+    }
+  })
+})
+
+describe('Host and Origin guard (#2738)', () => {
+  let srv: TestServer
+
+  beforeEach(() => {
+    srv = startTestServer()
+  })
+  afterEach(() => {
+    srv.stop()
+  })
+
+  const expectNoCors = (res: RawResponse) => {
+    expect(res.headers['access-control-allow-origin']).toBeUndefined()
+    expect(res.headers['access-control-allow-methods']).toBeUndefined()
+    expect(res.headers['access-control-allow-headers']).toBeUndefined()
+    expect(res.headers['access-control-allow-credentials']).toBeUndefined()
+  }
+
+  test('a loopback Host passes port-agnostically', async () => {
+    const res = await rawHttp(srv.port, '/health', { headers: { host: `localhost:${srv.port}` } })
+    expect(res.status).toBe(200)
+    expect(JSON.parse(res.body)).toEqual({ ok: true, version: VERSION })
+  })
+
+  test('a disallowed Host on /health is 403 with the guard body and no session header', async () => {
+    const res = await rawHttp(srv.port, '/health', { headers: { host: 'evil.example' } })
+    expect(res.status).toBe(403)
+    expect(jsonBody(res)).toEqual({ error: 'FORBIDDEN: invalid host' })
+    expect(res.headers['mcp-session-id']).toBeUndefined()
+    expectNoCors(res)
+  })
+
+  test('a disallowed Host on /api is 403 with the guard body, no CORS and no session', async () => {
+    const res = await rawHttp(srv.port, `/api/tasks?project=${TEST_PROJECT_SLUG}`, {
+      headers: { host: 'evil.example' }
+    })
+    expect(res.status).toBe(403)
+    expect(jsonBody(res)).toEqual({ error: 'FORBIDDEN: invalid host' })
+    expect(res.headers['mcp-session-id']).toBeUndefined()
+    expectNoCors(res)
+  })
+
+  test('a disallowed Origin on /api is 403 with the guard body and no ACAO', async () => {
+    const res = await rawHttp(srv.port, `/api/tasks?project=${TEST_PROJECT_SLUG}`, {
+      headers: { host: LOCAL_HOST, origin: 'https://evil.example' }
+    })
+    expect(res.status).toBe(403)
+    expect(jsonBody(res)).toEqual({ error: 'FORBIDDEN: invalid origin' })
+    expect(res.headers['access-control-allow-origin']).toBeUndefined()
+  })
+
+  test('the null Origin is rejected on /api', async () => {
+    const res = await rawHttp(srv.port, `/api/tasks?project=${TEST_PROJECT_SLUG}`, {
+      headers: { host: LOCAL_HOST, origin: 'null' }
+    })
+    expect(res.status).toBe(403)
+    expect(jsonBody(res)).toEqual({ error: 'FORBIDDEN: invalid origin' })
+  })
+
+  test('a missing Origin passes and carries no ACAO', async () => {
+    const res = await rawHttp(srv.port, `/api/tasks?project=${TEST_PROJECT_SLUG}`, {
+      headers: { host: LOCAL_HOST }
+    })
+    expect(res.status).toBe(200)
+    expect(res.headers.vary).toBe('Origin')
+    expect(res.headers['access-control-allow-origin']).toBeUndefined()
+    expect(res.headers['access-control-allow-credentials']).toBeUndefined()
+  })
+
+  test('an allowed Origin is echoed verbatim with Vary: Origin', async () => {
+    const res = await rawHttp(srv.port, `/api/tasks?project=${TEST_PROJECT_SLUG}`, {
+      headers: { host: LOCAL_HOST, origin: LOCALHOST_ORIGIN }
+    })
+    expect(res.status).toBe(200)
+    expect(res.headers.vary).toBe('Origin')
+    expect(res.headers['access-control-allow-origin']).toBe(LOCALHOST_ORIGIN)
+    expect(res.headers['access-control-allow-origin']).not.toBe('*')
+    expect(res.headers['access-control-allow-credentials']).toBeUndefined()
+    expect(res.headers['access-control-allow-methods']).toBe('GET, OPTIONS')
+    expect(res.headers['access-control-allow-headers']).toBe('Content-Type')
+  })
+
+  test('an allowed Origin is echoed on an /api error response too', async () => {
+    const res = await rawHttp(srv.port, '/api/task/99999', {
+      headers: { host: LOCAL_HOST, origin: LOCALHOST_ORIGIN }
+    })
+    expect(res.status).toBe(404)
+    expect(res.headers.vary).toBe('Origin')
+    expect(res.headers['access-control-allow-origin']).toBe(LOCALHOST_ORIGIN)
+  })
+
+  test('a preflight for an allowed Origin is 204 with the echo and no body', async () => {
+    const res = await rawHttp(srv.port, '/api/tasks', {
+      method: 'OPTIONS',
+      headers: {
+        host: LOCAL_HOST,
+        origin: LOCALHOST_ORIGIN,
+        'access-control-request-method': 'GET'
+      }
+    })
+    expect(res.status).toBe(204)
+    expect(res.body).toBe('')
+    expect(res.headers.vary).toBe('Origin')
+    expect(res.headers['access-control-allow-origin']).toBe(LOCALHOST_ORIGIN)
+    expect(res.headers['access-control-allow-methods']).toBe('GET, OPTIONS')
+    expect(res.headers['access-control-allow-headers']).toBe('Content-Type')
+    expect(res.headers['access-control-allow-credentials']).toBeUndefined()
+  })
+
+  test('a preflight for a disallowed Origin is 403 with no ACAO', async () => {
+    const res = await rawHttp(srv.port, '/api/tasks', {
+      method: 'OPTIONS',
+      headers: {
+        host: LOCAL_HOST,
+        origin: 'https://evil.example',
+        'access-control-request-method': 'GET'
+      }
+    })
+    expect(res.status).toBe(403)
+    expect(jsonBody(res)).toEqual({ error: 'FORBIDDEN: invalid origin' })
+    expect(res.headers['access-control-allow-origin']).toBeUndefined()
+  })
+
+  test('/mcp answers a disallowed Host with the SDK JSON-RPC body and no CORS headers', async () => {
+    const res = await rawHttp(srv.port, '/mcp', {
+      method: 'POST',
+      headers: { host: 'evil.example', 'content-type': 'application/json' },
+      body: MCP_INITIALIZE
+    })
+    expect(res.status).toBe(403)
+    expect(jsonBody(res)).toEqual({
+      jsonrpc: '2.0',
+      error: { code: -32000, message: 'Invalid Host: evil.example' },
+      id: null
+    })
+    expect(res.headers['mcp-session-id']).toBeUndefined()
+    expectNoCors(res)
+    expect(res.headers.vary).toBeUndefined()
+  })
+
+  test('/mcp answers a disallowed Origin with the SDK JSON-RPC body and no CORS headers', async () => {
+    const res = await rawHttp(srv.port, '/mcp', {
+      method: 'POST',
+      headers: {
+        host: LOCAL_HOST,
+        origin: 'https://evil.example',
+        'content-type': 'application/json'
+      },
+      body: MCP_INITIALIZE
+    })
+    expect(res.status).toBe(403)
+    expect(jsonBody(res)).toEqual({
+      jsonrpc: '2.0',
+      error: { code: -32000, message: 'Invalid Origin: evil.example' },
+      id: null
+    })
+    expectNoCors(res)
+  })
+
+  test('/mcp responses carry no CORS headers for an allowed Origin either', async () => {
+    const res = await rawHttp(srv.port, '/mcp', {
+      method: 'POST',
+      headers: {
+        host: LOCAL_HOST,
+        origin: LOCALHOST_ORIGIN,
+        'content-type': 'application/json'
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+    })
+    expect(res.status).toBe(400)
+    expectNoCors(res)
+  })
+
+  test('the guard runs before body reading: an oversized POST from a rejected Host is 403, not 413', async () => {
+    const res = await rawHttp(srv.port, '/mcp', {
+      method: 'POST',
+      headers: { host: 'evil.example', 'content-type': 'application/json' },
+      body: 'x'.repeat(DEFAULT_HTTP_MAX_BODY_BYTES + 1)
+    })
+    expect(res.status).toBe(403)
+    expect(jsonBody(res)).toEqual({
+      jsonrpc: '2.0',
+      error: { code: -32000, message: 'Invalid Host: evil.example' },
+      id: null
+    })
+    expect(res.headers['mcp-session-id']).toBeUndefined()
+  })
+
+  test('the guard runs before session reservation: a rejected initialize consumes no slot', async () => {
+    const limited = startTestServer({ maxSessions: 1 })
+    try {
+      const rejected = await rawHttp(limited.port, '/mcp', {
+        method: 'POST',
+        headers: { host: 'evil.example', 'content-type': 'application/json' },
+        body: MCP_INITIALIZE
+      })
+      expect(rejected.status).toBe(403)
+      expect(rejected.headers['mcp-session-id']).toBeUndefined()
+
+      const transport = new StreamableHTTPClientTransport(
+        new URL(`http://127.0.0.1:${limited.port}/mcp`)
+      )
+      const client = new Client({ name: 'slot-test', version: '1.0.0' })
+      await client.connect(transport)
+      try {
+        expect(transport.sessionId).toBeDefined()
+      } finally {
+        await client.close()
+      }
+    } finally {
+      limited.stop()
+    }
+  })
+
+  test('an allowedHosts entry accepts that Host and keeps the rest rejected', async () => {
+    const allowlisted = startTestServer({ allowedHosts: ['ziptask.example'] })
+    try {
+      const accepted = await rawHttp(allowlisted.port, '/health', {
+        headers: { host: 'ziptask.example:9999' }
+      })
+      expect(accepted.status).toBe(200)
+      const rejected = await rawHttp(allowlisted.port, '/health', {
+        headers: { host: 'other.example' }
+      })
+      expect(rejected.status).toBe(403)
+      expect(jsonBody(rejected)).toEqual({ error: 'FORBIDDEN: invalid host' })
+    } finally {
+      allowlisted.stop()
+    }
+  })
+
+  test('an allowedOrigins entry is echoed and not widened by wildcards', async () => {
+    const allowlisted = startTestServer({ allowedOrigins: ['https://app.example.com'] })
+    try {
+      const accepted = await rawHttp(allowlisted.port, `/api/tasks?project=${TEST_PROJECT_SLUG}`, {
+        headers: { host: LOCAL_HOST, origin: 'https://app.example.com:8443' }
+      })
+      expect(accepted.status).toBe(200)
+      expect(accepted.headers['access-control-allow-origin']).toBe('https://app.example.com:8443')
+
+      const rejected = await rawHttp(allowlisted.port, `/api/tasks?project=${TEST_PROJECT_SLUG}`, {
+        headers: { host: LOCAL_HOST, origin: 'https://other.example' }
+      })
+      expect(rejected.status).toBe(403)
+      expect(rejected.headers['access-control-allow-origin']).toBeUndefined()
+    } finally {
+      allowlisted.stop()
+    }
+  })
+})
+
+describe('non-loopback bind refusal (#2738)', () => {
+  test('startHttp refuses a non-loopback host without a list or an opt-in', () => {
+    let message = ''
+    try {
+      startTestServer({ host: '0.0.0.0' })
+    } catch (error) {
+      message = (error as Error).message
+    }
+    expect(message).toContain("refusing to bind non-loopback host '0.0.0.0'")
+    expect(message).toContain('http.allowedHosts')
+    expect(message).toContain('["0.0.0.0"]')
+    expect(message).toContain('http.allowNonLoopbackBind: true')
+  })
+
+  test('allowNonLoopbackBind:true starts the server without widening the Host allowlist', async () => {
+    const bound = startTestServer({ host: '0.0.0.0', allowNonLoopbackBind: true })
+    try {
+      const loopback = await rawHttp(bound.port, '/health', { headers: { host: LOCAL_HOST } })
+      expect(loopback.status).toBe(200)
+      const lan = await rawHttp(bound.port, '/health', { headers: { host: '192.168.1.93' } })
+      expect(lan.status).toBe(403)
+      expect(jsonBody(lan)).toEqual({ error: 'FORBIDDEN: invalid host' })
+    } finally {
+      bound.stop()
+    }
+  })
+
+  test('an explicit allowedHosts entry lets the server start and accepts that Host', async () => {
+    const bound = startTestServer({ host: '0.0.0.0', allowedHosts: ['ziptask.example'] })
+    try {
+      const accepted = await rawHttp(bound.port, '/health', {
+        headers: { host: 'ziptask.example:8080' }
+      })
+      expect(accepted.status).toBe(200)
+      const lan = await rawHttp(bound.port, '/health', { headers: { host: '192.168.1.93' } })
+      expect(lan.status).toBe(403)
+    } finally {
+      bound.stop()
     }
   })
 })
