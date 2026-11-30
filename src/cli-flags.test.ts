@@ -200,3 +200,30 @@ describe('ziptask --version / --help survive a broken settings file (#2752)', ()
     expect(dataDirCreated()).toBe(false)
   })
 })
+
+describe('ziptask reports a refused bind with logging off (#2767)', () => {
+  test('a non-loopback host exits 1 with the refusal on stderr despite ZIPTASK_LOG_LEVEL=off', () => {
+    const result = spawnCli([], {
+      ZIPTASK_HOST: '0.0.0.0',
+      ZIPTASK_LOG_LEVEL: 'off',
+      ZIPTASK_DB: join(workDir, 'data', 'ziptask.db')
+    })
+    expect(result.error).toBeUndefined()
+    expect(result.signal).toBeNull()
+    expect(result.status).toBe(1)
+    expect(result.stdout).toBe('')
+    expect(result.stderr).toContain("refusing to bind non-loopback host '0.0.0.0'")
+    expect(result.stderr).toContain('http.allowNonLoopbackBind: true')
+  })
+
+  test('a concrete non-loopback host keeps the example entry on stderr at logging off', () => {
+    const result = spawnCli([], {
+      ZIPTASK_HOST: '10.0.0.5',
+      ZIPTASK_LOG_LEVEL: 'off',
+      ZIPTASK_DB: join(workDir, 'data', 'ziptask.db')
+    })
+    expect(result.error).toBeUndefined()
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('set http.allowedHosts (e.g. ["10.0.0.5"])')
+  })
+})
