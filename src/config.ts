@@ -48,7 +48,7 @@ const partialGroup = <T extends z.ZodRawShape>(shape: T) => z.object(shape).part
 const LEAF = {
   dbPath: z.string(),
   host: z.string(),
-  port: z.number().int().nonnegative(),
+  port: z.number().int().nonnegative().max(65535),
   leaseTtlMin: z.number().int().positive().max(MAX_LEASE_TTL_MIN),
   maxAttempts: z.number().int().positive(),
   reapCooldownSec: z.number().int().positive(),
