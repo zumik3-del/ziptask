@@ -31,6 +31,8 @@ import {
   registerTool,
   PROJECT_ARG,
   TASK_ID,
+  TASK_ID_KEYS,
+  TASK_ID_OPT_KEYS,
   DESTRUCTIVE_ANNOTATIONS,
   MUTATING_ANNOTATIONS,
   REAPED_READ_ANNOTATIONS
@@ -107,7 +109,7 @@ const CREATE_TASK_SHAPE = {
 }
 
 const GET_TASK_SHAPE = {
-  id: TASK_ID,
+  ...TASK_ID_KEYS,
   fields: z.array(z.string()).optional(),
   max_field_chars: MAX_FIELD_CHARS
 }
@@ -137,7 +139,7 @@ const CLAIM_TASK_SHAPE = {
     .max(MAX_AGENT_LENGTH, 'INVALID: agent too long')
     .optional()
     .describe('agent name; defaults to "unknown" when omitted; <=200 code points'),
-  task_id: TASK_ID.optional(),
+  ...TASK_ID_OPT_KEYS,
   fields: z.array(z.string()).optional().describe('extra fields to include in the response'),
   max_field_chars: MAX_FIELD_CHARS,
   lease_ttl_min: z
@@ -153,7 +155,7 @@ const CLAIM_TASK_SHAPE = {
 }
 
 const UPDATE_STATUS_SHAPE = {
-  id: TASK_ID,
+  ...TASK_ID_KEYS,
   agent: z
     .string()
     .max(MAX_AGENT_LENGTH, 'INVALID: agent too long')
@@ -184,7 +186,7 @@ const UPDATE_STATUS_SHAPE = {
 }
 
 const UPDATE_TASK_SHAPE = {
-  id: TASK_ID,
+  ...TASK_ID_KEYS,
   agent: z.string().max(MAX_AGENT_LENGTH, 'INVALID: agent too long'),
   version: z
     .number()
@@ -304,7 +306,7 @@ export function handleClaimTask(
   return foldResult(
     svc.claimTask({
       agent: args.agent ?? 'unknown',
-      taskId: args.task_id,
+      taskId: args.id,
       leaseTtlMin: args.lease_ttl_min,
       project: args.project
     }),
@@ -385,7 +387,7 @@ export function registerTaskTools(server: McpServer, svc: TaskService): void {
   registerTool(server, svc, {
     name: 'claim_task',
     annotations: MUTATING_ANNOTATIONS,
-    description: `Claim a task: auto-pick takes the best queued task of the required \`project\`; with \`task_id\` the call is unscoped and also accepts a blocked task. agent defaults to "unknown"; lease_ttl_min overrides the default for this claim only (<=${MAX_LEASE_TTL_MIN}, larger refused). fields adds task fields to the response; max_field_chars truncates.`,
+    description: `Claim a task: auto-pick takes the best queued task of the required \`project\`; with \`id\` the call is unscoped and also accepts a blocked task. agent defaults to "unknown"; lease_ttl_min overrides the default for this claim only (<=${MAX_LEASE_TTL_MIN}, larger refused). fields adds task fields to the response; max_field_chars truncates.`,
     shape: CLAIM_TASK_SHAPE,
     run: handleClaimTask
   })
