@@ -92,7 +92,7 @@ export const TASK_ID = z.number().int().positive()
 // can advertise a different spelling. claim_task alone makes it optional for the auto-pick branch.
 export const TASK_ID_KEYS = { id: TASK_ID }
 
-export const TASK_ID_OPT_KEYS = { id: TASK_ID.optional() }
+export const TASK_ID_OPT_KEYS = { id: TASK_ID_KEYS.id.optional() }
 
 export function rejectUnknownArgs(tool: string, shape: object, args: object): ToolResult | null {
   const accepted = Object.keys(shape).sort()
