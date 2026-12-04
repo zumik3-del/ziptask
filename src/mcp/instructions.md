@@ -1,6 +1,6 @@
 # ziptask wire protocol
 
-Server owns state (statuses, deps, leases, versions) over SQLite; content stays in files; task text is English. This is the one-screen contract — each tool's arguments, bounds and output shape are in its own description, the full reference is `docs/mcp-tools.md`.
+Server owns state (statuses, deps, leases, versions) over SQLite; content stays in files; task text is English. This is the one-screen contract — each tool's arguments and bounds are in its own description, the full reference is `docs/mcp-tools.md`.
 
 ## Statuses
 
@@ -22,7 +22,7 @@ Leases: `claim_task` is the door to a lease, and a non-renewal entry into `in_pr
 
 ## Tools
 
-Unknown argument keys are refused before any state change and the error lists the accepted ones. Task fields — `description`, `project` included — come only via `fields`; `max_field_chars` truncates. Build `description` from `get_template("task")`/`("epic")` and a comment from `comment-success`/`comment-failure`: one English line with the verified outcome and the command that proves it.
+Unknown argument keys are refused before any state change and the error lists the accepted ones. Task fields come via `fields` — `description`/`project` only there (reads answer brief defaults) — and `max_field_chars` truncates. Build `description` from `get_template("task")`/`("epic")` and a comment from `comment-success`/`comment-failure`: one English line with the verified outcome and the command that proves it.
 
 ## Lifecycle
 
@@ -34,6 +34,6 @@ Unknown argument keys are refused before any state change and the error lists th
 6. Lease expired -> one `attempts` step spent: requeued, or `failed` once the budget is spent; re-claim and treat the old `version` as stale.
 7. Cannot finish -> `blocked`/`failed` + a comment with the cause.
 8. Budget spent by accident -> fix the cause, then from `blocked` `update_status(..., "queued", version, reset_attempts: true, comment: "<why>")` (a still-`queued` task has no self-edge: park it first). A closed task is never reopened: recreate a `failed` one or close it out as `canceled`.
-9. A refused entry into `in_progress` (epic, open dep) writes nothing at all.
+9. A refused entry into `in_progress` (epic, open dep) writes nothing for that task: the reaper ahead of the guard may already have requeued it.
 10. `in_progress` with only `lease_renewed` for more than one `lease_ttl_min` -> presumed dead: park `blocked` + triage.
 11. Epics: `open`, never leased, closed directly to `done`/`failed`/`canceled` only when every sub-task is terminal (`CHILDREN: N sub-tasks not terminal`); a task is promoted to an epic only from `queued`, which rewrites the status, drops the lease and bumps `version`.
