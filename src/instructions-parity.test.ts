@@ -64,3 +64,14 @@ describe('http-endpoints parity (#2722)', () => {
     expect(httpStatusParamStatuses()).toEqual([...TASK_STATUSES])
   })
 })
+
+// #2903: `instructions.md` is ~90% of the server's fixed context cost in code mode, so its size is
+// part of the contract: the trim landed at 4401 chars, and this guard keeps it from silently
+// regrowing by a sentence at a time.
+const MAX_INSTRUCTIONS_CHARS = 4500
+
+describe('instructions size guard (#2903)', () => {
+  test('the shipped instructions stay within the fixed-context budget', () => {
+    expect([...instructions].length).toBeLessThanOrEqual(MAX_INSTRUCTIONS_CHARS)
+  })
+})
