@@ -45,7 +45,7 @@ describe('pipe output cannot be broken by a value (#2243)', () => {
 
   test('list_tasks ids mode keeps a CR/LF/pipe assignee inside its own column', () => {
     const id = json(handleCreateTask(svc, { title: 'Claimed', reporter: 'dev' })).id
-    const claim = handleClaimTask(svc, { agent: NASTY, task_id: id })
+    const claim = handleClaimTask(svc, { agent: NASTY, id: id })
     expect(claim.isError).toBeUndefined()
     const out = text(handleListTasks(svc, { ids: [id], fields: ['assignee'] }))
     expect(rows(out)).toHaveLength(1)

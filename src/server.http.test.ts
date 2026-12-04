@@ -557,7 +557,7 @@ describe('MCP schema guards (#431)', () => {
     const id = getId(srv.svc.createTask({ title: 'Lease cap', reporter: 'dev' }))
     const tooHigh: any = await client.callTool({
       name: 'claim_task',
-      arguments: { agent: 'tester', task_id: id, lease_ttl_min: 1441 }
+      arguments: { agent: 'tester', id: id, lease_ttl_min: 1441 }
     })
     expect(tooHigh.isError).toBe(true)
     expect(textOf(tooHigh)).toContain(
@@ -568,7 +568,7 @@ describe('MCP schema guards (#431)', () => {
 
     const huge: any = await client.callTool({
       name: 'claim_task',
-      arguments: { agent: 'tester', task_id: id, lease_ttl_min: Number.MAX_SAFE_INTEGER }
+      arguments: { agent: 'tester', id: id, lease_ttl_min: Number.MAX_SAFE_INTEGER }
     })
     expect(huge.isError).toBe(true)
     expect(textOf(huge)).toContain(
@@ -577,7 +577,7 @@ describe('MCP schema guards (#431)', () => {
 
     const atCap: any = await client.callTool({
       name: 'claim_task',
-      arguments: { agent: 'tester', task_id: id, lease_ttl_min: 1440 }
+      arguments: { agent: 'tester', id: id, lease_ttl_min: 1440 }
     })
     expect(atCap.isError).toBeUndefined()
     expect(JSON.parse(textOf(atCap))).toMatchObject({ id, lease_ttl_min: 1440 })
@@ -847,16 +847,72 @@ describe('argument contract over MCP (F1 #1040)', () => {
     }
   }
 
-  describe('claim_task by task_id', () => {
-    test('task_id alone claims that task over the wire', async () => {
+  describe('claim_task by id', () => {
+    test('id claims that task over the wire', async () => {
       const target = getId(
         srv.svc.createTask({ title: 'Canonical', reporter: 'dev', priority: 'p0' })
       )
       const res: any = await client.callTool({
         name: 'claim_task',
-        arguments: { agent: 'tester', task_id: target }
+        arguments: { agent: 'tester', id: target }
       })
       expect(JSON.parse(textOf(res)).id).toBe(target)
+    })
+
+    test('{id} only claims the target and never auto-picks the p0 bait', async () => {
+      const bait = getId(
+        srv.svc.createTask({ title: 'Auto-pick bait', reporter: 'dev', priority: 'p0' })
+      )
+      const target = getId(
+        srv.svc.createTask({ title: 'Explicit target', reporter: 'dev', priority: 'p3' })
+      )
+
+      const res: any = await client.callTool({
+        name: 'claim_task',
+        arguments: { agent: 'tester', id: target }
+      })
+      expect(JSON.parse(textOf(res)).id).toBe(target)
+
+      const rows = srv.db
+        .query('SELECT id, status, assignee, lease_expires_at FROM tasks WHERE id IN (?, ?)')
+        .all(bait, target) as any[]
+      const byId = new Map(rows.map((row) => [row.id, row]))
+      expect(byId.get(target)).toMatchObject({ status: 'in_progress', assignee: 'tester' })
+      expect(byId.get(bait)).toMatchObject({
+        status: 'queued',
+        assignee: null,
+        lease_expires_at: null
+      })
+
+      const queue = textOf(
+        await client.callTool({ name: 'list_queue', arguments: { project: 'test' } })
+      )
+      expect(queue).toContain(`${bait}|p0|Auto-pick bait`)
+      expect(queue).not.toContain(`${target}|`)
+    })
+
+    test('the removed task_id key is an unknown argument and claims nothing', async () => {
+      const bait = getId(srv.svc.createTask({ title: 'Bait', reporter: 'dev', priority: 'p0' }))
+      const target = getId(
+        srv.svc.createTask({ title: 'Stale caller', reporter: 'dev', priority: 'p3' })
+      )
+      const before = storeSnapshot()
+
+      const res: any = await client.callTool({
+        name: 'claim_task',
+        arguments: { agent: 'tester', task_id: target }
+      })
+      expect(res.isError).toBe(true)
+      expect(textOf(res)).toBe(
+        'INVALID: unknown argument task_id on claim_task (accepted: agent, fields, id, lease_ttl_min, max_field_chars, project)'
+      )
+      expect(storeSnapshot()).toEqual(before)
+      expect(
+        (srv.db.query('SELECT status FROM tasks WHERE id = ?').get(target) as any).status
+      ).toBe('queued')
+      expect((srv.db.query('SELECT status FROM tasks WHERE id = ?').get(bait) as any).status).toBe(
+        'queued'
+      )
     })
   })
 
@@ -868,7 +924,7 @@ describe('argument contract over MCP (F1 #1040)', () => {
 
       const res: any = await client.callTool({
         name: 'claim_task',
-        arguments: { agent: 'tester', task_id: target, bogus: 1 }
+        arguments: { agent: 'tester', id: target, bogus: 1 }
       })
       expect(res.isError).toBe(true)
       expect(textOf(res)).toContain('INVALID: unknown argument bogus')
@@ -880,7 +936,7 @@ describe('argument contract over MCP (F1 #1040)', () => {
 
       const claim: any = await client.callTool({
         name: 'claim_task',
-        arguments: { agent: 'tester', task_id: target }
+        arguments: { agent: 'tester', id: target }
       })
       expect(JSON.parse(textOf(claim)).id).toBe(target)
     })
@@ -950,18 +1006,19 @@ describe('argument contract over MCP (F1 #1040)', () => {
       }
     })
 
-    test('claim_task no longer advertises the id alias', async () => {
+    test('claim_task advertises id as the only task-id argument (#2906)', async () => {
       const listed = await client.listTools()
       const claim = (listed.tools as any[]).find((t) => t.name === 'claim_task')!
       const props = claim.inputSchema.properties
       expect(Object.keys(props).sort()).toEqual([
         'agent',
         'fields',
+        'id',
         'lease_ttl_min',
         'max_field_chars',
-        'project',
-        'task_id'
+        'project'
       ])
+      expect(props.task_id).toBeUndefined()
     })
 
     test('update_status advertises renew and reset_attempts as booleans', async () => {
@@ -1010,7 +1067,7 @@ describe('argument contract over MCP (F1 #1040)', () => {
       const id = getId(srv.svc.createTask({ title, reporter: 'dev', priority: 'p0' }))
       const claim = JSON.parse(
         textOf(
-          await client.callTool({ name: 'claim_task', arguments: { agent: 'tester', task_id: id } })
+          await client.callTool({ name: 'claim_task', arguments: { agent: 'tester', id: id } })
         )
       )
       expect(claim.id).toBe(id)
@@ -1042,7 +1099,7 @@ describe('argument contract over MCP (F1 #1040)', () => {
       const id = getId(
         srv.svc.createTask({ title: 'Wire refund', reporter: 'dev', priority: 'p0' })
       )
-      await client.callTool({ name: 'claim_task', arguments: { agent: 'tester', task_id: id } })
+      await client.callTool({ name: 'claim_task', arguments: { agent: 'tester', id: id } })
       srv.db.run('UPDATE tasks SET attempts = 3 WHERE id = ?', [id])
 
       const res = JSON.parse(
@@ -1070,7 +1127,7 @@ describe('argument contract over MCP (F1 #1040)', () => {
 
     test('a non-boolean renew is a schema validation error and changes nothing', async () => {
       const id = getId(srv.svc.createTask({ title: 'Type', reporter: 'dev', priority: 'p0' }))
-      await client.callTool({ name: 'claim_task', arguments: { agent: 'tester', task_id: id } })
+      await client.callTool({ name: 'claim_task', arguments: { agent: 'tester', id: id } })
       const before = storeSnapshot()
 
       const res: any = await client.callTool({
@@ -1090,7 +1147,7 @@ describe('argument contract over MCP (F1 #1040)', () => {
 
     test('a non-boolean reset_attempts is a schema validation error and changes nothing', async () => {
       const id = getId(srv.svc.createTask({ title: 'Type2', reporter: 'dev', priority: 'p0' }))
-      await client.callTool({ name: 'claim_task', arguments: { agent: 'tester', task_id: id } })
+      await client.callTool({ name: 'claim_task', arguments: { agent: 'tester', id: id } })
       const before = storeSnapshot()
 
       const res: any = await client.callTool({
@@ -1112,14 +1169,14 @@ describe('argument contract over MCP (F1 #1040)', () => {
     })
   })
 
-  describe('task_id 0 must not auto-pick', () => {
-    test('claim_task with task_id 0 is a range error and claims nothing', async () => {
+  describe('id 0 must not auto-pick', () => {
+    test('claim_task with id 0 is a range error and claims nothing', async () => {
       const bait = getId(srv.svc.createTask({ title: 'Bait', reporter: 'dev', priority: 'p0' }))
       const before = storeSnapshot()
 
       const res: any = await client.callTool({
         name: 'claim_task',
-        arguments: { agent: 'tester', task_id: 0 }
+        arguments: { agent: 'tester', id: 0 }
       })
       expect(res.isError).toBe(true)
       expect(textOf(res)).not.toContain('INTERNAL')

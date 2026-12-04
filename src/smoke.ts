@@ -135,7 +135,7 @@ try {
   const claim = parseToolResult(
     await client.callTool({
       name: 'claim_task',
-      arguments: { agent: 'smoke-agent', task_id: idA, fields: ['description'] }
+      arguments: { agent: 'smoke-agent', id: idA, fields: ['description'] }
     })
   )
   assert(
@@ -221,7 +221,7 @@ try {
   const refundId = refundCreate.id
   await client.callTool({
     name: 'claim_task',
-    arguments: { agent: 'smoke-agent', task_id: refundId }
+    arguments: { agent: 'smoke-agent', id: refundId }
   })
   db.run('UPDATE tasks SET attempts = 3 WHERE id = ?', [refundId])
 
@@ -421,7 +421,7 @@ try {
 
   const epicClaim = await client.callTool({
     name: 'claim_task',
-    arguments: { agent: 'smoke', task_id: epicId }
+    arguments: { agent: 'smoke', id: epicId }
   })
   assert(epicClaim.isError === true, 'claim epic → error (not claimable)')
   assert(
@@ -469,7 +469,7 @@ try {
   assert(listQueue.includes(`${subId}|`), `list_queue includes sub`)
 
   parseToolResult(
-    await client.callTool({ name: 'claim_task', arguments: { agent: 'smoke', task_id: subId } })
+    await client.callTool({ name: 'claim_task', arguments: { agent: 'smoke', id: subId } })
   )
   const subV1 = parseToolResult(
     await client.callTool({ name: 'get_task', arguments: { id: subId, fields: ['version'] } })
@@ -595,38 +595,38 @@ try {
     `rejection mentions children: ${textOf(guardDone)}`
   )
 
-  const aliasCreate = parseToolResult(
+  const unknownKeyCreate = parseToolResult(
     await client.callTool({
       name: 'create_task',
-      arguments: { title: 'Alias smoke task', reporter: 'smoke', project: 'smoke' }
+      arguments: { title: 'Unknown-key smoke task', reporter: 'smoke', project: 'smoke' }
     })
   )
-  const aliasId = aliasCreate.id
+  const unknownKeyTarget = unknownKeyCreate.id
 
-  const aliasTypo = await client.callTool({
+  const unknownKeyTypo = await client.callTool({
     name: 'claim_task',
-    arguments: { agent: 'smoke', id_typo: aliasId }
+    arguments: { agent: 'smoke', id_typo: unknownKeyTarget }
   })
-  assert(aliasTypo.isError === true, 'claim_task with an unknown key → error')
+  assert(unknownKeyTypo.isError === true, 'claim_task with an unknown key → error')
   assert(
-    textOf(aliasTypo).includes('INVALID: unknown argument id_typo on claim_task'),
-    `unknown-key error is our contract text: ${textOf(aliasTypo)}`
+    textOf(unknownKeyTypo).includes('INVALID: unknown argument id_typo on claim_task'),
+    `unknown-key error is our contract text: ${textOf(unknownKeyTypo)}`
   )
-  const aliasQueue = textOf(
+  const unknownKeyQueue = textOf(
     await client.callTool({ name: 'list_queue', arguments: { project: 'smoke' } })
   )
   assert(
-    aliasQueue.includes(`${aliasId}|p2|Alias smoke task`),
-    `rejected claim left no side effect: still in list_queue ("${aliasQueue.split('\n').join(' / ')}")`
+    unknownKeyQueue.includes(`${unknownKeyTarget}|p2|Unknown-key smoke task`),
+    `rejected claim left no side effect: still in list_queue ("${unknownKeyQueue.split('\n').join(' / ')}")`
   )
 
   const canonicalClaim = parseToolResult(
     await client.callTool({
       name: 'claim_task',
-      arguments: { agent: 'smoke', task_id: idB }
+      arguments: { agent: 'smoke', id: idB }
     })
   )
-  assert(canonicalClaim.id === idB, `claim_task {agent, task_id} unchanged, id=${idB}`)
+  assert(canonicalClaim.id === idB, `claim_task {agent, id} unchanged, id=${idB}`)
 
   await client.close()
   console.log('[smoke] ALL CHECKS PASSED')

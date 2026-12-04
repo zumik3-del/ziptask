@@ -174,7 +174,7 @@ export function auditRows(db: Database, id: number): AuditRow[] {
 }
 
 export function driveToDone(svc: TaskService, id: number, agent: string) {
-  handleClaimTask(svc, { agent, task_id: id })
+  handleClaimTask(svc, { agent, id })
   const v1 = json(handleGetTask(svc, { id, fields: ['version'] })).version
   handleUpdateStatus(svc, { id, agent, status: 'review', version: v1 })
   const v2 = json(handleGetTask(svc, { id, fields: ['version'] })).version

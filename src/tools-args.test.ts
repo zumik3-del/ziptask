@@ -51,32 +51,38 @@ const createTask = (title: string, priority?: string) => {
   return json(handleCreateTask(svc, args)).id as number
 }
 
-describe('claim_task id alias removed (task #1963)', () => {
-  test('id is now an unknown argument, nothing claimed', () => {
-    const target = createTask('Alias target', 'p3')
-    const res = handleClaimTask(svc, { agent: 'dev', id: target } as any)
+describe('claim_task by-id key: id is the only task-id argument (#1963, #2906)', () => {
+  test('id claims exactly that task and never auto-picks', () => {
+    const bait = createTask('Auto-pick bait', 'p0')
+    const target = createTask('Canonical target', 'p3')
+
+    const res = json(handleClaimTask(svc, { agent: 'dev', id: target }))
+    expect(res.id).toBe(target)
+    expect(getTaskRow(db, bait).status).toBe('queued')
+    expect(getTaskRow(db, target).status).toBe('in_progress')
+  })
+
+  test('task_id alone is refused as an unknown argument and claims nothing', () => {
+    const bait = createTask('Auto-pick bait', 'p0')
+    const target = createTask('Removed alias target', 'p3')
+    const before = snapshot()
+
+    const res = handleClaimTask(svc, { agent: 'dev', task_id: target } as any)
     expect(res.isError).toBe(true)
     expect(text(res)).toBe(
-      'INVALID: unknown argument id on claim_task (accepted: agent, fields, lease_ttl_min, max_field_chars, project, task_id)'
+      'INVALID: unknown argument task_id on claim_task (accepted: agent, fields, id, lease_ttl_min, max_field_chars, project)'
     )
+    expect(snapshot()).toEqual(before)
+    expect(getTaskRow(db, bait).status).toBe('queued')
     expect(getTaskRow(db, target).status).toBe('queued')
   })
 
-  test('task_id alone still claims exactly that task (canonical name unchanged)', () => {
-    const first = createTask('Auto-pick bait', 'p0')
-    const second = createTask('Canonical target', 'p3')
-
-    const res = json(handleClaimTask(svc, { agent: 'dev', task_id: second }))
-    expect(res.id).toBe(second)
-    expect(getTaskRow(db, first).status).toBe('queued')
-  })
-
-  test('task_id on a blocked-by-deps task is BLOCKED, not EMPTY', () => {
+  test('id on a blocked-by-deps task is BLOCKED, not EMPTY', () => {
     const dep = createTask('Dep')
     const target = json(
       handleCreateTask(svc, { title: 'Target', reporter: 'dev', depends_on: [dep] })
     ).id as number
-    const res = handleClaimTask(svc, { agent: 'dev', task_id: target })
+    const res = handleClaimTask(svc, { agent: 'dev', id: target })
     expect(res.isError).toBe(true)
     expect(text(res)).toContain('BLOCKED')
   })
@@ -90,7 +96,7 @@ describe('unknown-argument rejection on claim_task (F1 #1040)', () => {
     const res = handleClaimTask(svc, { agent: 'dev', id_typo: first } as any)
     expect(res.isError).toBe(true)
     expect(text(res)).toBe(
-      'INVALID: unknown argument id_typo on claim_task (accepted: agent, fields, lease_ttl_min, max_field_chars, project, task_id)'
+      'INVALID: unknown argument id_typo on claim_task (accepted: agent, fields, id, lease_ttl_min, max_field_chars, project)'
     )
 
     const queue = text(handleListQueue(svc, {}))
@@ -104,7 +110,7 @@ describe('unknown-argument rejection on claim_task (F1 #1040)', () => {
     const res = handleClaimTask(svc, { agent: 'dev', b: 1, a: 2 } as any)
     expect(res.isError).toBe(true)
     expect(text(res)).toBe(
-      'INVALID: unknown arguments a, b on claim_task (accepted: agent, fields, lease_ttl_min, max_field_chars, project, task_id)'
+      'INVALID: unknown arguments a, b on claim_task (accepted: agent, fields, id, lease_ttl_min, max_field_chars, project)'
     )
     expect(getTaskRow(db, id).status).toBe('queued')
   })
@@ -114,17 +120,17 @@ describe('unknown-argument rejection on claim_task (F1 #1040)', () => {
     const first = text(handleClaimTask(svc, { agent: 'dev', zebra: 1, alpha: 2, mike: 3 } as any))
     const second = text(handleClaimTask(svc, { agent: 'dev', mike: 3, zebra: 1, alpha: 2 } as any))
     expect(first).toBe(
-      'INVALID: unknown arguments alpha, mike, zebra on claim_task (accepted: agent, fields, lease_ttl_min, max_field_chars, project, task_id)'
+      'INVALID: unknown arguments alpha, mike, zebra on claim_task (accepted: agent, fields, id, lease_ttl_min, max_field_chars, project)'
     )
     expect(second).toBe(first)
   })
 
-  test('id_typo does not hide a valid task_id: guard wins, nothing claimed', () => {
+  test('id_typo does not hide a valid id: guard wins, nothing claimed', () => {
     const id = createTask('Guarded', 'p0')
-    const res = handleClaimTask(svc, { agent: 'dev', task_id: id, id_typo: 1 } as any)
+    const res = handleClaimTask(svc, { agent: 'dev', id: id, id_typo: 1 } as any)
     expect(res.isError).toBe(true)
     expect(text(res)).toBe(
-      'INVALID: unknown argument id_typo on claim_task (accepted: agent, fields, lease_ttl_min, max_field_chars, project, task_id)'
+      'INVALID: unknown argument id_typo on claim_task (accepted: agent, fields, id, lease_ttl_min, max_field_chars, project)'
     )
     expect(getTaskRow(db, id).status).toBe('queued')
   })
@@ -161,10 +167,10 @@ describe('unknown-argument rejection on claim_task (F1 #1040)', () => {
   })
 })
 
-describe('task_id 0 must not auto-pick (F1 #1040)', () => {
-  test('handleClaimTask with task_id 0 errors and claims nothing', () => {
+describe('id 0 must not auto-pick (F1 #1040)', () => {
+  test('handleClaimTask with id 0 errors and claims nothing', () => {
     const bait = createTask('Bait', 'p0')
-    const res = handleClaimTask(svc, { agent: 'dev', task_id: 0 })
+    const res = handleClaimTask(svc, { agent: 'dev', id: 0 })
     expect(res.isError).toBe(true)
     expect(getTaskRow(db, bait).status).toBe('queued')
     expect(getTaskRow(db, bait).lease_expires_at).toBeNull()
@@ -282,7 +288,7 @@ describe('unknown-argument rejection on the other handlers (F1 #1040)', () => {
 describe('renew / reset_attempts argument contract (F2 #1065 + F3 #1066)', () => {
   function claimed(): number {
     const id = createTask('Working', 'p0')
-    const res = handleClaimTask(svc, { agent: 'dev', task_id: id })
+    const res = handleClaimTask(svc, { agent: 'dev', id: id })
     expect(res.isError).toBeUndefined()
     return id
   }
@@ -347,9 +353,9 @@ describe('renew / reset_attempts argument contract (F2 #1065 + F3 #1066)', () =>
 
   test('renew: true on claim_task → exact unknown-argument text, nothing claimed', () => {
     const id = createTask('Untouched', 'p0')
-    const res = handleClaimTask(svc, { agent: 'dev', task_id: id, renew: true } as any)
+    const res = handleClaimTask(svc, { agent: 'dev', id: id, renew: true } as any)
     expect(text(res)).toBe(
-      'INVALID: unknown argument renew on claim_task (accepted: agent, fields, lease_ttl_min, max_field_chars, project, task_id)'
+      'INVALID: unknown argument renew on claim_task (accepted: agent, fields, id, lease_ttl_min, max_field_chars, project)'
     )
     expect(getTaskRow(db, id).status).toBe('queued')
     expect(getTaskRow(db, id).lease_expires_at).toBeNull()
@@ -445,7 +451,7 @@ describe('the single unknown-argument guard (#2763)', () => {
       update_project: () => ({ project: 'test', folder_path: '/tmp/opencode/renamed' }),
       update_status: () => {
         const id = createTask('Known update_status')
-        handleClaimTask(svc, { agent: 'dev', task_id: id })
+        handleClaimTask(svc, { agent: 'dev', id })
         return { id, agent: 'dev', status: 'review' }
       },
       update_task: () => ({ id: createTask('Known update_task'), agent: 'dev', title: 'Renamed' })
