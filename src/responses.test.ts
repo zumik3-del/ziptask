@@ -47,7 +47,7 @@ describe('pipe formats (v2)', () => {
 
   test('list_tasks ids pipe with assignee field uses narrowing (not cast) for both present and null assignees', () => {
     const a = json(handleCreateTask(svc, { title: 'A', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'worker-1', task_id: a })
+    handleClaimTask(svc, { agent: 'worker-1', id: a })
     const b = json(handleCreateTask(svc, { title: 'B', reporter: 'dev' })).id
     const c = json(handleCreateTask(svc, { title: 'C', reporter: 'dev' })).id
     const out = text(handleListTasks(svc, { ids: [a, b, c, 999], fields: ['assignee'] }))
@@ -234,7 +234,7 @@ describe('max_field_chars (result size cap)', () => {
     const res = json(
       handleClaimTask(svc, {
         agent: 'dev',
-        task_id: id,
+        id: id,
         fields: ['title', 'description'],
         max_field_chars: 8
       })
@@ -345,7 +345,7 @@ describe('create_task description no longer seeds comment (#431)', () => {
 describe('audit_log', () => {
   test('audit entries created on state operations', () => {
     const id = createTaskRow({ title: 'Audit', reporter: 'dev' })
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const task = getTaskRow(db, id)
     handleUpdateStatus(svc, { id, agent: 'agent-1', status: 'review', version: task.version })
     const logs = db.query('SELECT * FROM audit_log WHERE task_id = ?').all(id) as any[]
@@ -409,7 +409,7 @@ describe('add_comment', () => {
 describe('get_timeline', () => {
   test('merged feed sorted by created_at with seq|type|agent|at|text', () => {
     const id = json(handleCreateTask(svc, { title: 'TL', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const v = json(handleGetTask(svc, { id, fields: ['version'] })).version
     handleUpdateStatus(svc, {
       id,
@@ -470,7 +470,7 @@ describe('get_timeline', () => {
     })
     const id = json(handleCreateTask(frozenSvc, { title: 'Tie', reporter: 'dev' })).id
     handleAddComment(frozenSvc, { id, agent: 'a', content: 'note' })
-    handleClaimTask(frozenSvc, { agent: 'a', task_id: id })
+    handleClaimTask(frozenSvc, { agent: 'a', id: id })
     const events = text(handleGetTimeline(frozenSvc, { id }))
       .split('\n')
       .map((l) => l.split('|'))
@@ -571,7 +571,7 @@ describe('get_timeline', () => {
 describe('update_status response shape (F2 #1065 + F3 #1066)', () => {
   function claimed(agent = 'agent-1'): number {
     const id = json(handleCreateTask(svc, { title: 'Resp', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent, task_id: id })
+    handleClaimTask(svc, { agent, id: id })
     return id
   }
   const version = (id: number) => json(handleGetTask(svc, { id, fields: ['version'] })).version

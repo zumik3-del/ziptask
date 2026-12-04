@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented in the [GitHub Releases](https://github.com/zumik3-del/ziptask/releases).
 
+## v0.10.1
+
+The task-id argument is `id` everywhere, `claim_task` included: the `task_id` spelling is removed rather than deprecated (breaking), so a stale caller is answered `INVALID: unknown argument task_id on <tool> (accepted: …)` and changes no state. The shipped MCP instructions land at 1168 tokens from 1980 (4387 characters from 7415), each dropped sentence replaced by a tool description, a schema bound or a runtime refusal, and a 4500-character guard keeps the fixed-context budget from regrowing a sentence at a time; the reference docs state the same rule. See the [release notes](https://github.com/zumik3-del/ziptask/releases/tag/v0.10.1) for details.
+
 ## v0.10.0
 
 A transport guard fronts HTTP: `Host` before `Origin`, both against the loopback set plus `http.allowedHosts`/`http.allowedOrigins` (three new `ZIPTASK_HTTP_*` keys); `/api` echoes the validated `Origin` instead of `*`, `/mcp` keeps its JSON-RPC `403` bodies, and a non-loopback bind refuses to start unconfigured (breaking). `list_tasks` is index-backed again behind a new ordering index (p95 217 ms → 0.38 ms), the candidate scan reads only `id`+`depends_on` (p50 73 ms → 31 ms), and three dead indexes go on the v33 → v36 upgrade. Bootstrap serializes in one `IMMEDIATE` transaction, an epic close re-checks its children inside it, a configuration failure is one structured record, `sqlite.synchronous` is configurable with handles closed on a failed startup, and the sweeper runs `unref`'ed behind once-installed signal handlers. The MCP layer allowlists picked fields, guards unknown arguments once, budgets batch JSON at 4000 code points, bounds the port to 0–65535 and counts limits in code points. Tooling adds a single `.bun-version` pin, a CI coverage floor and `bun audit`, drops an unused core dependency, and passes one app-wide style and type sweep. See the [release notes](https://github.com/zumik3-del/ziptask/releases/tag/v0.10.0) for details.

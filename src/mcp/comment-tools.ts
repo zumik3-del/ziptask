@@ -18,13 +18,13 @@ import {
   textResult,
   truncateChars,
   errorTool,
-  TASK_ID,
+  TASK_ID_KEYS,
   MUTATING_ANNOTATIONS,
   REAPED_READ_ANNOTATIONS
 } from './common'
 
 const ADD_COMMENT_SHAPE = {
-  id: TASK_ID,
+  ...TASK_ID_KEYS,
   agent: z
     .string()
     .max(MAX_AGENT_LENGTH, 'INVALID: agent too long')
@@ -49,7 +49,7 @@ const ADD_COMMENT_SHAPE = {
 }
 
 const GET_TIMELINE_SHAPE = {
-  id: TASK_ID,
+  ...TASK_ID_KEYS,
   limit: z.number().int().positive().max(MAX_RESULT_LIMIT).optional(),
   since: z
     .number()
