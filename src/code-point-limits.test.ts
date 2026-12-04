@@ -228,7 +228,7 @@ describe('the core guard counts code points too (#2751)', () => {
   test('a 200-emoji agent may claim a task', () => {
     const id = createTask('Claimed')
     const agent = emoji(MAX_AGENT_LENGTH)
-    const res = handleClaimTask(svc, { agent, task_id: id })
+    const res = handleClaimTask(svc, { agent, id })
     expect(res.isError).toBeUndefined()
     expect(getTaskRow(db, id).status).toBe('in_progress')
     expect(codePoints(getTaskRow(db, id).assignee)).toBe(MAX_AGENT_LENGTH)
@@ -236,7 +236,7 @@ describe('the core guard counts code points too (#2751)', () => {
 
   test('a 201-emoji agent is refused and claims nothing', () => {
     const id = createTask('Unclaimed')
-    const res = handleClaimTask(svc, { agent: emoji(MAX_AGENT_LENGTH + 1), task_id: id })
+    const res = handleClaimTask(svc, { agent: emoji(MAX_AGENT_LENGTH + 1), id })
     refused(res, 'INVALID: agent too long')
     expect(getTaskRow(db, id).status).toBe('queued')
     expect(getTaskRow(db, id).assignee).toBeNull()
@@ -363,9 +363,7 @@ describe('the ASCII boundaries keep their verdict (#2751)', () => {
         .safeParse({ id, agent: 'dev', content: ascii(MAX_CONTENT_LENGTH + 1) }).success
     ).toBe(false)
 
-    expect(
-      handleClaimTask(svc, { agent: ascii(MAX_AGENT_LENGTH), task_id: id }).isError
-    ).toBeUndefined()
+    expect(handleClaimTask(svc, { agent: ascii(MAX_AGENT_LENGTH), id }).isError).toBeUndefined()
     expect(getTaskRow(db, id).assignee).toBe(ascii(MAX_AGENT_LENGTH))
 
     const before = counts()

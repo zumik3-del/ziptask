@@ -411,7 +411,7 @@ describe('auto-claim retry on a lost compare-and-swap (#2764)', () => {
       return 0
     }
 
-    const res = handleClaimTask(svc, { agent: 'agent-1', task_id: named })
+    const res = handleClaimTask(svc, { agent: 'agent-1', id: named })
     expect(res.isError).toBe(true)
     expect(text(res)).toBe('CONFLICT: version mismatch')
     expect(attempts).toBe(1)
