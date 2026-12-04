@@ -69,7 +69,7 @@ describe('epic creation', () => {
   test('claim_task rejects epic (not claimable)', () => {
     const epicId = json(handleCreateTask(svc, { title: 'Epic', reporter: 'dev', epic: true })).id
     const before = getTaskRow(db, epicId)
-    const res = handleClaimTask(svc, { agent: 'dev', task_id: epicId })
+    const res = handleClaimTask(svc, { agent: 'dev', id: epicId })
     expect(res.isError).toBe(true)
     // ADR 0002 checks the epic refusal ahead of the status window (src/core/service.ts:185), so an
     // epic born `open` still gets the sentence naming the real reason instead of degrading to
@@ -247,7 +247,7 @@ describe('epic terminal guard', () => {
   test('child going done does not auto-close epic', () => {
     const epicId = json(handleCreateTask(svc, { title: 'Epic', reporter: 'dev' })).id
     const subId = json(handleCreateTask(svc, { title: 'Sub', reporter: 'dev', epic_id: epicId })).id
-    handleClaimTask(svc, { agent: 'dev', task_id: subId })
+    handleClaimTask(svc, { agent: 'dev', id: subId })
     const subTask = getTaskRow(db, subId)
     handleUpdateStatus(svc, { id: subId, agent: 'dev', status: 'review', version: subTask.version })
     const v = json(handleGetTask(svc, { id: subId, fields: ['version'] })).version
@@ -321,7 +321,7 @@ describe('epic-only open status (ADR 0002)', () => {
 // whole row too: a refusal is not a write, so status, version, attempts and the audit log all hold.
 describe('claim_task refusal order: epic → status window → deps', () => {
   const claimRefusal = (id: number, agent: string): string => {
-    const res = handleClaimTask(svc, { agent, task_id: id })
+    const res = handleClaimTask(svc, { agent, id: id })
     expect(res.isError).toBe(true)
     return text(res)
   }
@@ -578,7 +578,7 @@ describe('subtask_done / subtask_failed mirrors', () => {
   test('subtask going failed creates subtask_failed mirror on epic', () => {
     const epicId = json(handleCreateTask(svc, { title: 'Epic', reporter: 'dev' })).id
     const subId = json(handleCreateTask(svc, { title: 'Sub', reporter: 'dev', epic_id: epicId })).id
-    handleClaimTask(svc, { agent: 'dev', task_id: subId })
+    handleClaimTask(svc, { agent: 'dev', id: subId })
     const subTask = getTaskRow(db, subId)
     handleUpdateStatus(svc, { id: subId, agent: 'dev', status: 'failed', version: subTask.version })
     const mirrors = db
@@ -754,7 +754,7 @@ describe('promotion cannot destroy in-flight work (review #1740 P1)', () => {
   ): number {
     const id = json(handleCreateTask(svc, { title, reporter: 'dev' })).id
     if (status === 'in_progress') {
-      handleClaimTask(svc, { agent: holder ?? 'dev', task_id: id })
+      handleClaimTask(svc, { agent: holder ?? 'dev', id: id })
     } else if (status === 'review') {
       handleUpdateStatus(svc, {
         id,
@@ -836,7 +836,7 @@ describe('promoteEpic is a no-op off the queued path (#1745)', () => {
     if (status === 'blocked') {
       handleUpdateStatus(svc, { id, agent: 'worker', status: 'blocked', version: versionOf(id) })
     } else {
-      handleClaimTask(svc, { agent: 'worker', task_id: id })
+      handleClaimTask(svc, { agent: 'worker', id: id })
       if (status === 'review') {
         handleUpdateStatus(svc, { id, agent: 'worker', status: 'review', version: versionOf(id) })
       }
@@ -1045,7 +1045,7 @@ describe('epic promotion race (#1853)', () => {
 
   test('a direct promotion of a leased target matches no row', () => {
     const target = json(handleCreateTask(svc, { title: 'Leased', reporter: 'dev' })).id
-    json(handleClaimTask(svc, { agent: 'worker', task_id: target }))
+    json(handleClaimTask(svc, { agent: 'worker', id: target }))
 
     // The store-level defence, called directly: the WHERE excludes the leased row, so nothing
     // matches. No mirror is asserted here - the store writes none, and on the service path a
@@ -1154,7 +1154,7 @@ describe('a refused create_task leaves no trace behind', () => {
 
   test('a non-promotable (in_progress) target leaves no child row and no create audit row', () => {
     const target = json(handleCreateTask(svc, { title: 'Target', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'worker', task_id: target })
+    handleClaimTask(svc, { agent: 'worker', id: target })
     const wouldBe = nextId()
 
     const res = handleCreateTask(svc, { title: 'Child', reporter: 'dev', epic_id: target })
@@ -1275,7 +1275,7 @@ describe('an epic takes no assignee (review #1740 P2)', () => {
     expect(born.assignee).toBeNull()
     expect(born.lease_expires_at).toBeNull()
 
-    handleClaimTask(svc, { agent: 'worker', task_id: id })
+    handleClaimTask(svc, { agent: 'worker', id: id })
     expect(getTaskRow(db, id)!.assignee).toBe('worker')
   })
 })

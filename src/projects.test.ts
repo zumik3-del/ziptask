@@ -331,7 +331,7 @@ describe('projects: CRUD contract (ADR D4)', () => {
       const g1 = createIn('g1', 'gamma')
       const g2 = createIn('g2', 'gamma')
       const g3 = createIn('g3', 'gamma')
-      json(handleClaimTask(svc, { agent: 'dev', task_id: a2 }))
+      json(handleClaimTask(svc, { agent: 'dev', id: a2 }))
       for (const [id, status] of [
         [a3, 'done'],
         [a4, 'failed'],
@@ -612,7 +612,7 @@ describe('projects: fail-closed refusals (ADR D2, E1-E4)', () => {
     seedProject(db, 'alpha')
     seedProject(db, 'beta')
     const b1 = createIn('b1', 'beta')
-    const bogus = handleClaimTask(svc, { agent: 'dev', task_id: b1, project: 'bogus-slug' })
+    const bogus = handleClaimTask(svc, { agent: 'dev', id: b1, project: 'bogus-slug' })
     expect(json(bogus).id).toBe(b1)
     expect(json(bogus).lease_ttl_min).toBe(15)
     expect(repo.getTaskRow(b1)!.status).toBe('in_progress')
@@ -681,7 +681,7 @@ describe('projects: enumeration isolation on all three paths (ADR D2)', () => {
     seedProject(db, 'alpha')
     seedProject(db, 'beta')
     const b1 = createIn('b1', 'beta')
-    expect(json(handleClaimTask(svc, { agent: 'dev', task_id: b1 })).id).toBe(b1)
+    expect(json(handleClaimTask(svc, { agent: 'dev', id: b1 })).id).toBe(b1)
   })
 })
 

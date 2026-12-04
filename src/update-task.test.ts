@@ -181,12 +181,12 @@ describe('update_task: eligibility window', () => {
     for (const status of ['in_progress', 'review', 'blocked'] as const) {
       const id = json(handleCreateTask(svc, { title: `S-${status}`, reporter: 'dev' })).id as number
       if (status === 'in_progress') {
-        handleClaimTask(svc, { agent: 'dev', task_id: id })
+        handleClaimTask(svc, { agent: 'dev', id: id })
       } else if (status === 'review') {
-        handleClaimTask(svc, { agent: 'dev', task_id: id })
+        handleClaimTask(svc, { agent: 'dev', id: id })
         handleUpdateStatus(svc, { id, agent: 'dev', status: 'review', version: versionOf(id) })
       } else {
-        handleClaimTask(svc, { agent: 'dev', task_id: id })
+        handleClaimTask(svc, { agent: 'dev', id: id })
         handleUpdateStatus(svc, { id, agent: 'dev', status: 'blocked', version: versionOf(id) })
       }
       const before = storeCounts()
@@ -202,11 +202,11 @@ describe('update_task: eligibility window', () => {
       const id = json(handleCreateTask(svc, { title: `T-${terminal}`, reporter: 'dev' }))
         .id as number
       if (terminal === 'done') {
-        handleClaimTask(svc, { agent: 'dev', task_id: id })
+        handleClaimTask(svc, { agent: 'dev', id: id })
         handleUpdateStatus(svc, { id, agent: 'dev', status: 'review', version: versionOf(id) })
         handleUpdateStatus(svc, { id, agent: 'dev', status: 'done', version: versionOf(id) })
       } else if (terminal === 'failed') {
-        handleClaimTask(svc, { agent: 'dev', task_id: id })
+        handleClaimTask(svc, { agent: 'dev', id: id })
         handleUpdateStatus(svc, { id, agent: 'dev', status: 'failed', version: versionOf(id) })
       } else {
         handleUpdateStatus(svc, { id, agent: 'dev', status: 'canceled', version: versionOf(id) })

@@ -49,14 +49,14 @@ const countAudit = (id: number, action: string): number =>
   ).n
 
 const failTask = (id: number, agent = 'developer'): number => {
-  handleClaimTask(svc, { agent, task_id: id })
+  handleClaimTask(svc, { agent, id: id })
   handleUpdateStatus(svc, { id, agent, status: 'failed', version: versionOf(id) })
   expect(row(id).status).toBe('failed')
   return versionOf(id)
 }
 
 const burnAttempt = (id: number, agent = 'developer'): void => {
-  handleClaimTask(svc, { agent, task_id: id })
+  handleClaimTask(svc, { agent, id: id })
   db.run('UPDATE tasks SET lease_expires_at = ? WHERE id = ?', [
     new Date(Date.now() - 3600_000).toISOString(),
     id
@@ -211,7 +211,7 @@ describe('closed for work: the invariants a failed task keeps', () => {
 
   test('the reap write path stamps completed_at and drops the holder when it fails a task', () => {
     const id = createTaskRow('Reaped')
-    handleClaimTask(svc, { agent: 'developer', task_id: id })
+    handleClaimTask(svc, { agent: 'developer', id: id })
     const leased = row(id)
     expect(leased.status).toBe('in_progress')
     expect(leased.assignee).toBe('developer')
@@ -228,7 +228,7 @@ describe('closed for work: the invariants a failed task keeps', () => {
 
   test('a failed task holds no lease holder and no lease deadline', () => {
     const id = createTaskRow('Released')
-    handleClaimTask(svc, { agent: 'developer', task_id: id })
+    handleClaimTask(svc, { agent: 'developer', id: id })
     expect(row(id).assignee).toBe('developer')
 
     handleUpdateStatus(svc, { id, agent: 'developer', status: 'failed', version: versionOf(id) })
@@ -252,9 +252,7 @@ describe('closed for work: the invariants a failed task keeps', () => {
 
     expect(json(handleGetTask(svc, { id: dependent })).blocked_by).toEqual([])
     expect(text(handleListQueue(svc, {}))).toContain(`${dependent}|`)
-    expect(json(handleClaimTask(svc, { agent: 'developer', task_id: dependent })).id).toBe(
-      dependent
-    )
+    expect(json(handleClaimTask(svc, { agent: 'developer', id: dependent })).id).toBe(dependent)
   })
 
   test('a failed child does not keep its epic open', () => {

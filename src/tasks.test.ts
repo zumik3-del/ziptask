@@ -119,7 +119,7 @@ describe('create_task', () => {
 describe('claim_task', () => {
   test('claims a queued task', () => {
     const id = createTaskRow({ title: 'Claim me', reporter: 'dev' })
-    const res = handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    const res = handleClaimTask(svc, { agent: 'agent-1', id: id })
     const result = json(res)
     expect(result.id).toBe(id)
     const task = getTaskRow(db, id)
@@ -139,9 +139,7 @@ describe('claim_task', () => {
     const id = json(
       handleCreateTask(svc, { title: 'With desc', reporter: 'dev', description: 'Do the thing' })
     ).id
-    const res = json(
-      handleClaimTask(svc, { agent: 'agent-1', task_id: id, fields: ['description'] })
-    )
+    const res = json(handleClaimTask(svc, { agent: 'agent-1', id: id, fields: ['description'] }))
     expect(res.id).toBe(id)
     expect(res.lease_ttl_min).toBe(15)
     expect(res.lease_until).toBeUndefined()
@@ -150,9 +148,7 @@ describe('claim_task', () => {
 
   test('fields omits null fields (v2)', () => {
     const id = json(handleCreateTask(svc, { title: 'No desc', reporter: 'dev' })).id
-    const res = json(
-      handleClaimTask(svc, { agent: 'agent-1', task_id: id, fields: ['description'] })
-    )
+    const res = json(handleClaimTask(svc, { agent: 'agent-1', id: id, fields: ['description'] }))
     expect('description' in res).toBe(false)
     expect(res.lease_ttl_min).toBe(15)
   })
@@ -162,7 +158,7 @@ describe('claim_task', () => {
     handleUpdateStatus(svc, { id, agent: 'dev', status: 'blocked', version: 1 })
     const taskBefore = getTaskRow(db, id)
     expect(taskBefore.status).toBe('blocked')
-    const res = handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    const res = handleClaimTask(svc, { agent: 'agent-1', id: id })
     const result = json(res)
     expect(result.id).toBe(id)
     const taskAfter = getTaskRow(db, id)
@@ -176,7 +172,7 @@ describe('claim_task', () => {
   test('blocked task: claim-first path to review', () => {
     const id = createTaskRow({ title: 'BlockReview', reporter: 'dev' })
     handleUpdateStatus(svc, { id, agent: 'dev', status: 'blocked', version: 1 })
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const task = getTaskRow(db, id)
     const res = handleUpdateStatus(svc, {
       id,
@@ -211,7 +207,7 @@ describe('claim_task', () => {
 describe('update_status', () => {
   test('valid transition', () => {
     const id = createTaskRow({ title: 'Transition', reporter: 'dev' })
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const task = getTaskRow(db, id)
     const updateRes = handleUpdateStatus(svc, {
       id,
@@ -231,7 +227,7 @@ describe('update_status', () => {
 
   test('version conflict', () => {
     const id = createTaskRow({ title: 'Conflict', reporter: 'dev' })
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const task = getTaskRow(db, id)
     expect(task.version).toBe(2)
     const updateRes = handleUpdateStatus(svc, {
@@ -306,7 +302,7 @@ describe('update_status', () => {
 describe('lease expiry', () => {
   test('expired lease returns to queued', () => {
     const id = createTaskRow({ title: 'Lease', reporter: 'dev' })
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     db.run("UPDATE tasks SET lease_expires_at = datetime('now', '-1 hour') WHERE id = ?", [id])
     svc.lifecycle.reapExpiredLeases()
     const task = getTaskRow(db, id)
@@ -321,7 +317,7 @@ describe('lease expiry', () => {
 
   test('max attempts leads to failed', () => {
     const id = createTaskRow({ title: 'Max attempts', reporter: 'dev' })
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     db.run(
       "UPDATE tasks SET lease_expires_at = datetime('now', '-1 hour'), attempts = 3 WHERE id = ?",
       [id]
@@ -341,7 +337,7 @@ describe('lease expiry', () => {
 describe('version bump on claim and reap', () => {
   test('claim bumps version from 1 to 2', () => {
     const id = createTaskRow({ title: 'Bump', reporter: 'dev' })
-    const res = json(handleClaimTask(svc, { agent: 'agent-1', task_id: id }))
+    const res = json(handleClaimTask(svc, { agent: 'agent-1', id: id }))
     expect(res.version).toBe(2)
     const task = getTaskRow(db, id)
     expect(task.version).toBe(2)
@@ -349,7 +345,7 @@ describe('version bump on claim and reap', () => {
 
   test('claim response carries version at tools level', () => {
     const id = json(handleCreateTask(svc, { title: 'ToolVer', reporter: 'dev' })).id
-    const res = json(handleClaimTask(svc, { agent: 'agent-1', task_id: id }))
+    const res = json(handleClaimTask(svc, { agent: 'agent-1', id: id }))
     expect(res.id).toBe(id)
     expect(res.version).toBe(2)
     expect(res.lease_ttl_min).toBe(15)
@@ -357,7 +353,7 @@ describe('version bump on claim and reap', () => {
 
   test('reap bumps version', () => {
     const id = createTaskRow({ title: 'ReapBump', reporter: 'dev' })
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const taskBeforeReap = getTaskRow(db, id)
     expect(taskBeforeReap.version).toBe(2)
     db.run("UPDATE tasks SET lease_expires_at = datetime('now', '-1 hour') WHERE id = ?", [id])
@@ -371,10 +367,10 @@ describe('version bump on claim and reap', () => {
 describe('version race regression', () => {
   test('regression S1: stale-version update after reap+re-claim conflicts', () => {
     const id = createTaskRow({ title: 'S1', reporter: 'dev' })
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     db.run("UPDATE tasks SET lease_expires_at = datetime('now', '-1 hour') WHERE id = ?", [id])
     svc.lifecycle.reapExpiredLeases()
-    handleClaimTask(svc, { agent: 'agent-2', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-2', id: id })
     const task = getTaskRow(db, id)
     expect(task.version).toBe(4)
     expect(task.assignee).toBe('agent-2')
@@ -494,7 +490,7 @@ describe('version race regression', () => {
 
   test('reap guard: concurrent holder write defeats reap', () => {
     const id = createTaskRow({ title: 'ReapGuard', reporter: 'dev' })
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const task = getTaskRow(db, id)
     expect(task.version).toBe(2)
     db.run("UPDATE tasks SET lease_expires_at = datetime('now', '-1 hour') WHERE id = ?", [id])
@@ -653,7 +649,7 @@ describe('canceled transitions (#112)', () => {
 
   test('in_progress → canceled accepted and clears lease_expires_at', () => {
     const id = json(handleCreateTask(svc, { title: 'IP', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const claimed = getTaskRow(db, id)
     expect(claimed.lease_expires_at).not.toBeNull()
     expect(json(cancel(id, claimed.version)).status).toBe('canceled')
@@ -665,7 +661,7 @@ describe('canceled transitions (#112)', () => {
 
   test('review → canceled accepted', () => {
     const id = json(handleCreateTask(svc, { title: 'R', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const v1 = getTaskRow(db, id).version
     handleUpdateStatus(svc, { id, agent: 'agent-1', status: 'review', version: v1 })
     const v2 = getTaskRow(db, id).version
@@ -689,7 +685,7 @@ describe('canceled transitions (#112)', () => {
 
   test('failed → canceled accepted: the administrative withdrawal of a closed task', () => {
     const id = json(handleCreateTask(svc, { title: 'F', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const v1 = getTaskRow(db, id).version
     handleUpdateStatus(svc, { id, agent: 'agent-1', status: 'failed', version: v1 })
     const v2 = getTaskRow(db, id).version
@@ -717,7 +713,7 @@ describe('lease refresh on reopen (#431)', () => {
 
   test('review → in_progress via update_status sets future lease_expires_at', () => {
     const id = json(handleCreateTask(svc, { title: 'ReviewReopen', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const v1 = json(handleGetTask(svc, { id, fields: ['version'] })).version
     handleUpdateStatus(svc, { id, agent: 'agent-1', status: 'review', version: v1 })
     const v2 = json(handleGetTask(svc, { id, fields: ['version'] })).version
@@ -730,7 +726,7 @@ describe('lease refresh on reopen (#431)', () => {
 
   test('regression: freshly reopened task is NOT requeued by subsequent reap (stale-lease instant re-reap)', () => {
     const id = json(handleCreateTask(svc, { title: 'NoReReap', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const v1 = json(handleGetTask(svc, { id, fields: ['version'] })).version
     handleUpdateStatus(svc, { id, agent: 'agent-1', status: 'review', version: v1 })
     const v2 = json(handleGetTask(svc, { id, fields: ['version'] })).version
@@ -745,7 +741,7 @@ describe('lease refresh on reopen (#431)', () => {
 describe('assignee release on reap and cancel (#431)', () => {
   test('reap → queued clears assignee', () => {
     const id = createTaskRow({ title: 'ReapClear', reporter: 'dev' })
-    handleClaimTask(svc, { agent: 'agent-a', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-a', id: id })
     db.run("UPDATE tasks SET lease_expires_at = datetime('now', '-1 hour') WHERE id = ?", [id])
     svc.lifecycle.reapExpiredLeases()
     const task = getTaskRow(db, id)
@@ -755,7 +751,7 @@ describe('assignee release on reap and cancel (#431)', () => {
 
   test('reap → failed clears assignee', () => {
     const id = createTaskRow({ title: 'ReapKeep', reporter: 'dev' })
-    handleClaimTask(svc, { agent: 'agent-a', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-a', id: id })
     db.run(
       "UPDATE tasks SET lease_expires_at = datetime('now', '-1 hour'), attempts = 3 WHERE id = ?",
       [id]
@@ -768,7 +764,7 @@ describe('assignee release on reap and cancel (#431)', () => {
 
   test('canceled clears assignee', () => {
     const id = json(handleCreateTask(svc, { title: 'CancelClear', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'agent-a', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-a', id: id })
     const task = getTaskRow(db, id)
     expect(task.assignee).toBe('agent-a')
     handleUpdateStatus(svc, { id, agent: 'dev', status: 'canceled', version: task.version })
@@ -786,7 +782,7 @@ describe('assignee is the lease holder (#1857)', () => {
 
   function claimed(title: string): number {
     const id = json(handleCreateTask(svc, { title, reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: HOLDER, task_id: id })
+    handleClaimTask(svc, { agent: HOLDER, id: id })
     return id
   }
 
@@ -876,7 +872,7 @@ describe('assignee is the lease holder (#1857)', () => {
     const version = () => getTaskRow(db, id).version
 
     observe('born')
-    handleClaimTask(svc, { agent: HOLDER, task_id: id })
+    handleClaimTask(svc, { agent: HOLDER, id: id })
     observe('claimed')
     handleUpdateStatus(svc, { id, agent: HOLDER, status: 'review', version: version() })
     observe('review')
@@ -893,7 +889,7 @@ describe('assignee is the lease holder (#1857)', () => {
       comment: 'spent on accidents'
     })
     observe('refunded')
-    handleClaimTask(svc, { agent: HOLDER, task_id: id })
+    handleClaimTask(svc, { agent: HOLDER, id: id })
     observe('claimed again')
     handleUpdateStatus(svc, { id, agent: HOLDER, status: 'review', version: version() })
     handleUpdateStatus(svc, {
@@ -996,7 +992,7 @@ describe('brief default', () => {
 
 describe('lease_expires_at cleared on exit from in_progress (#767)', () => {
   function claimAndTransition(id: number, toStatus: string, agent: string): number {
-    handleClaimTask(svc, { agent, task_id: id })
+    handleClaimTask(svc, { agent, id: id })
     const task = getTaskRow(db, id)
     handleUpdateStatus(svc, { id, agent, status: toStatus as any, version: task.version })
     return getTaskRow(db, id)!.version
@@ -1048,7 +1044,7 @@ describe('lease_expires_at cleared on exit from in_progress (#767)', () => {
 
   test('in_progress → queued (via reap) clears lease_expires_at', () => {
     const id = createTaskRow({ title: 'LeaseReap', reporter: 'dev' })
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     db.run("UPDATE tasks SET lease_expires_at = datetime('now', '-1 hour') WHERE id = ?", [id])
     svc.lifecycle.reapExpiredLeases()
     const task = getTaskRow(db, id)

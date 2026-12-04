@@ -23,7 +23,6 @@ import {
   type ToolResult,
   jsonResult,
   textResult,
-  errorResult,
   errorTool,
   toToolResult,
   pickFields,
@@ -32,7 +31,7 @@ import {
   PROJECT_ARG,
   TASK_ID,
   TASK_ID_KEYS,
-  TASK_ID_ALIAS_KEYS,
+  TASK_ID_OPT_KEYS,
   DESTRUCTIVE_ANNOTATIONS,
   MUTATING_ANNOTATIONS,
   REAPED_READ_ANNOTATIONS
@@ -135,7 +134,7 @@ const CLAIM_TASK_SHAPE = {
     .max(MAX_AGENT_LENGTH, 'INVALID: agent too long')
     .optional()
     .describe('agent name; defaults to "unknown" when omitted; <=200 code points'),
-  ...TASK_ID_ALIAS_KEYS,
+  ...TASK_ID_OPT_KEYS,
   fields: z.array(z.string()).optional().describe('extra fields to include in the response'),
   max_field_chars: MAX_FIELD_CHARS,
   lease_ttl_min: z
@@ -298,15 +297,10 @@ export function handleClaimTask(
 ): ToolResult {
   const unknown = rejectUnknownArgs('claim_task', CLAIM_TASK_SHAPE, args)
   if (unknown) return unknown
-  if (args.id !== undefined && args.task_id !== undefined && args.id !== args.task_id) {
-    return errorResult(
-      `INVALID: claim_task id/task_id conflict (id=${args.id} task_id=${args.task_id}); id is canonical`
-    )
-  }
   return foldResult(
     svc.claimTask({
       agent: args.agent ?? 'unknown',
-      taskId: args.id ?? args.task_id,
+      taskId: args.id,
       leaseTtlMin: args.lease_ttl_min,
       project: args.project
     }),
@@ -387,7 +381,7 @@ export function registerTaskTools(server: McpServer, svc: TaskService): void {
   registerTool(server, svc, {
     name: 'claim_task',
     annotations: MUTATING_ANNOTATIONS,
-    description: `Claim a task: auto-pick takes the best queued task of the required \`project\`; with \`id\` (canonical; \`task_id\` is a deprecated alias) the call is unscoped and also accepts a blocked task. agent defaults to "unknown"; lease_ttl_min overrides the default for this claim only (<=${MAX_LEASE_TTL_MIN}, larger refused). fields adds task fields to the response; max_field_chars truncates.`,
+    description: `Claim a task: auto-pick takes the best queued task of the required \`project\`; with \`id\` the call is unscoped and also accepts a blocked task. agent defaults to "unknown"; lease_ttl_min overrides the default for this claim only (<=${MAX_LEASE_TTL_MIN}, larger refused). fields adds task fields to the response; max_field_chars truncates.`,
     shape: CLAIM_TASK_SHAPE,
     run: handleClaimTask
   })

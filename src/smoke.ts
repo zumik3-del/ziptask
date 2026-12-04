@@ -135,7 +135,7 @@ try {
   const claim = parseToolResult(
     await client.callTool({
       name: 'claim_task',
-      arguments: { agent: 'smoke-agent', task_id: idA, fields: ['description'] }
+      arguments: { agent: 'smoke-agent', id: idA, fields: ['description'] }
     })
   )
   assert(
@@ -221,7 +221,7 @@ try {
   const refundId = refundCreate.id
   await client.callTool({
     name: 'claim_task',
-    arguments: { agent: 'smoke-agent', task_id: refundId }
+    arguments: { agent: 'smoke-agent', id: refundId }
   })
   db.run('UPDATE tasks SET attempts = 3 WHERE id = ?', [refundId])
 
@@ -421,7 +421,7 @@ try {
 
   const epicClaim = await client.callTool({
     name: 'claim_task',
-    arguments: { agent: 'smoke', task_id: epicId }
+    arguments: { agent: 'smoke', id: epicId }
   })
   assert(epicClaim.isError === true, 'claim epic → error (not claimable)')
   assert(
@@ -469,7 +469,7 @@ try {
   assert(listQueue.includes(`${subId}|`), `list_queue includes sub`)
 
   parseToolResult(
-    await client.callTool({ name: 'claim_task', arguments: { agent: 'smoke', task_id: subId } })
+    await client.callTool({ name: 'claim_task', arguments: { agent: 'smoke', id: subId } })
   )
   const subV1 = parseToolResult(
     await client.callTool({ name: 'get_task', arguments: { id: subId, fields: ['version'] } })
@@ -623,10 +623,10 @@ try {
   const canonicalClaim = parseToolResult(
     await client.callTool({
       name: 'claim_task',
-      arguments: { agent: 'smoke', task_id: idB }
+      arguments: { agent: 'smoke', id: idB }
     })
   )
-  assert(canonicalClaim.id === idB, `claim_task {agent, task_id} unchanged, id=${idB}`)
+  assert(canonicalClaim.id === idB, `claim_task {agent, id} unchanged, id=${idB}`)
 
   await client.close()
   console.log('[smoke] ALL CHECKS PASSED')

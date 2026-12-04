@@ -90,7 +90,7 @@ describe('audit_log toggle', () => {
     const { db, svc } = makeAuditSvc(false)
     try {
       const id = json(handleCreateTask(svc, { title: 'NoClaim', reporter: 'dev' })).id
-      handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+      handleClaimTask(svc, { agent: 'agent-1', id: id })
       const logs = db.query('SELECT * FROM audit_log WHERE task_id = ?').all(id) as any[]
       expect(logs.length).toBe(0)
     } finally {
@@ -102,7 +102,7 @@ describe('audit_log toggle', () => {
     const { db, svc } = makeAuditSvc(false)
     try {
       const id = json(handleCreateTask(svc, { title: 'NoUpdate', reporter: 'dev' })).id
-      handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+      handleClaimTask(svc, { agent: 'agent-1', id: id })
       const task = getTaskRow(db, id)
       handleUpdateStatus(svc, { id, agent: 'agent-1', status: 'review', version: task.version })
       const logs = db.query('SELECT * FROM audit_log WHERE task_id = ?').all(id) as any[]
@@ -131,7 +131,7 @@ describe('audit_log toggle', () => {
     const { db, svc } = makeAuditSvc(true)
     try {
       const id = json(handleCreateTask(svc, { title: 'AuditOn', reporter: 'dev' })).id
-      handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+      handleClaimTask(svc, { agent: 'agent-1', id: id })
       const task = getTaskRow(db, id)
       handleUpdateStatus(svc, { id, agent: 'agent-1', status: 'review', version: task.version })
       const logs = db.query('SELECT * FROM audit_log WHERE task_id = ?').all(id) as any[]
@@ -425,7 +425,7 @@ describe('atomicity: createTask cycle path (#767)', () => {
 describe('atomicity: updateStatus transaction (#767)', () => {
   test('successful updateStatus writes audit row and optional comment in one transaction', () => {
     const id = json(handleCreateTask(svc, { title: 'Atomic', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const task = getTaskRow(db, id)
     const res = handleUpdateStatus(svc, {
       id,
@@ -448,7 +448,7 @@ describe('atomicity: updateStatus transaction (#767)', () => {
 
   test('updateStatus with version mismatch writes no audit or comment', () => {
     const id = json(handleCreateTask(svc, { title: 'NoAudit', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const res = handleUpdateStatus(svc, {
       id,
       agent: 'agent-1',
@@ -470,7 +470,7 @@ describe('atomicity: updateStatus transaction (#767)', () => {
 
   test('updateStatus to terminal with comment writes resolution type', () => {
     const id = json(handleCreateTask(svc, { title: 'Terminal', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const t1 = getTaskRow(db, id)
     handleUpdateStatus(svc, { id, agent: 'agent-1', status: 'review', version: t1.version })
     const t2 = getTaskRow(db, id)
@@ -489,7 +489,7 @@ describe('atomicity: updateStatus transaction (#767)', () => {
 describe('CAS: transitionStatus returns changes (#767)', () => {
   test('transitionStatus returns 1 on successful version-matched transition', () => {
     const id = createTaskRow({ title: 'CAS', reporter: 'dev' })
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const task = getTaskRow(db, id)
     const changes = repo.transitionStatus(
       id,
@@ -502,7 +502,7 @@ describe('CAS: transitionStatus returns changes (#767)', () => {
 
   test('transitionStatus returns 0 on version mismatch', () => {
     const id = createTaskRow({ title: 'CAS2', reporter: 'dev' })
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const task = getTaskRow(db, id)
     const changes = repo.transitionStatus(
       id,
@@ -517,7 +517,7 @@ describe('CAS: transitionStatus returns changes (#767)', () => {
 
   test('updateStatus returns CONFLICT when transitionStatus returns 0', () => {
     const id = json(handleCreateTask(svc, { title: 'CAS3', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const task = getTaskRow(db, id)
     const res = handleUpdateStatus(svc, {
       id,
@@ -533,7 +533,7 @@ describe('CAS: transitionStatus returns changes (#767)', () => {
 describe('deleteTask cascade (#795)', () => {
   test('deleteTask removes comments and audit_log rows for the task', () => {
     const id = json(handleCreateTask(svc, { title: 'DeleteMe', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const task = getTaskRow(db, id)
     handleUpdateStatus(svc, {
       id,
@@ -574,7 +574,7 @@ describe('deleteTask cascade (#795)', () => {
 
   test('a raw task delete cascades to comments and audit_log (schema v4)', () => {
     const id = json(handleCreateTask(svc, { title: 'CascadeMe', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     handleAddComment(svc, { id, agent: 'dev', content: 'note' })
     expect(
       (db.query('SELECT COUNT(*) AS n FROM comments WHERE task_id = ?').get(id) as { n: number }).n
@@ -602,20 +602,20 @@ describe('length limits: agent and content (#795)', () => {
 
   test('claimTask rejects agent > MAX_AGENT_LENGTH', () => {
     const id = json(handleCreateTask(svc, { title: 'LongAgent', reporter: 'dev' })).id
-    const res = handleClaimTask(svc, { agent: LONG_AGENT, task_id: id })
+    const res = handleClaimTask(svc, { agent: LONG_AGENT, id: id })
     expect(res.isError).toBe(true)
     expect(text(res)).toContain('INVALID: agent too long')
   })
 
   test('claimTask accepts agent == MAX_AGENT_LENGTH', () => {
     const id = json(handleCreateTask(svc, { title: 'OkAgent', reporter: 'dev' })).id
-    const res = json(handleClaimTask(svc, { agent: OK_AGENT, task_id: id }))
+    const res = json(handleClaimTask(svc, { agent: OK_AGENT, id: id }))
     expect(res.id).toBe(id)
   })
 
   test('updateStatus rejects agent > MAX_AGENT_LENGTH', () => {
     const id = json(handleCreateTask(svc, { title: 'UpdLongAgent', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'ok', task_id: id })
+    handleClaimTask(svc, { agent: 'ok', id: id })
     const task = getTaskRow(db, id)
     const res = handleUpdateStatus(svc, {
       id,
@@ -629,7 +629,7 @@ describe('length limits: agent and content (#795)', () => {
 
   test('updateStatus rejects comment > MAX_CONTENT_LENGTH', () => {
     const id = json(handleCreateTask(svc, { title: 'UpdLongComment', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'ok', task_id: id })
+    handleClaimTask(svc, { agent: 'ok', id: id })
     const task = getTaskRow(db, id)
     const res = handleUpdateStatus(svc, {
       id,
@@ -644,7 +644,7 @@ describe('length limits: agent and content (#795)', () => {
 
   test('updateStatus accepts comment == MAX_CONTENT_LENGTH', () => {
     const id = json(handleCreateTask(svc, { title: 'UpdOkComment', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'ok', task_id: id })
+    handleClaimTask(svc, { agent: 'ok', id: id })
     const task = getTaskRow(db, id)
     const res = json(
       handleUpdateStatus(svc, {
@@ -690,7 +690,7 @@ describe('length limits: agent and content (#795)', () => {
 describe('empty/whitespace comment rejection in updateStatus (#810)', () => {
   test('updateStatus rejects empty string comment', () => {
     const id = json(handleCreateTask(svc, { title: 'EmptyComment', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const task = getTaskRow(db, id)
     const res = handleUpdateStatus(svc, {
       id,
@@ -705,7 +705,7 @@ describe('empty/whitespace comment rejection in updateStatus (#810)', () => {
 
   test('updateStatus rejects whitespace-only comment', () => {
     const id = json(handleCreateTask(svc, { title: 'WsComment', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const task = getTaskRow(db, id)
     const res = handleUpdateStatus(svc, {
       id,
@@ -720,7 +720,7 @@ describe('empty/whitespace comment rejection in updateStatus (#810)', () => {
 
   test('updateStatus accepts non-empty comment', () => {
     const id = json(handleCreateTask(svc, { title: 'OkComment', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const task = getTaskRow(db, id)
     const res = json(
       handleUpdateStatus(svc, {
@@ -736,7 +736,7 @@ describe('empty/whitespace comment rejection in updateStatus (#810)', () => {
 
   test('updateStatus without comment (undefined) still succeeds', () => {
     const id = json(handleCreateTask(svc, { title: 'NoComment', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'agent-1', task_id: id })
+    handleClaimTask(svc, { agent: 'agent-1', id: id })
     const task = getTaskRow(db, id)
     const res = json(
       handleUpdateStatus(svc, { id, agent: 'agent-1', status: 'review', version: task!.version })
@@ -1213,14 +1213,14 @@ describe('the create_task string bounds count code points (#1874)', () => {
 describe('claimTask whitespace agent (#811)', () => {
   test('claimTask rejects whitespace-only agent via zod schema', () => {
     const id = json(handleCreateTask(svc, { title: 'WsAgent', reporter: 'dev' })).id
-    const res = handleClaimTask(svc, { agent: '   ', task_id: id })
+    const res = handleClaimTask(svc, { agent: '   ', id: id })
     expect(res.isError).toBe(true)
     expect(text(res)).toContain('INVALID: agent required')
   })
 
   test('claimTask rejects empty agent via zod schema', () => {
     const id = json(handleCreateTask(svc, { title: 'EmptyAgent', reporter: 'dev' })).id
-    const res = handleClaimTask(svc, { agent: '', task_id: id })
+    const res = handleClaimTask(svc, { agent: '', id: id })
     expect(res.isError).toBe(true)
     expect(text(res)).toContain('INVALID: agent required')
   })
@@ -1303,7 +1303,7 @@ describe('TaskService error contract after the hygiene refactor (#1445)', () => 
 
   test('claim: an already-leased task is CONFLICT: status=<current>', () => {
     const id = json(handleCreateTask(svc, { title: 'Busy', reporter: 'dev' })).id
-    handleClaimTask(svc, { agent: 'a', task_id: id })
+    handleClaimTask(svc, { agent: 'a', id: id })
     expect(svc.claimTask({ agent: 'b', taskId: id })).toEqual({
       ok: false,
       error: { code: 'CONFLICT', message: 'status=in_progress' }

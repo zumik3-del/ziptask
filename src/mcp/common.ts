@@ -61,13 +61,10 @@ export const PROJECT_ARG = z
 export const TASK_ID = z.number().int().positive()
 
 // One definition of the canonical by-id key: every by-id shape spreads TASK_ID_KEYS, so no tool
-// can advertise a different spelling. claim_task alone also keeps the pre-1.0 `task_id` alias.
+// can advertise a different spelling. claim_task alone makes it optional for the auto-pick branch.
 export const TASK_ID_KEYS = { id: TASK_ID }
 
-export const TASK_ID_ALIAS_KEYS = {
-  id: TASK_ID_KEYS.id.optional(),
-  task_id: TASK_ID_KEYS.id.describe('deprecated alias of id').optional()
-}
+export const TASK_ID_OPT_KEYS = { id: TASK_ID.optional() }
 
 export function rejectUnknownArgs(tool: string, shape: object, args: object): ToolResult | null {
   const accepted = Object.keys(shape).sort()
