@@ -882,18 +882,20 @@ describe('argument contract over MCP (F1 #1040)', () => {
       }
     })
 
-    test('claim_task no longer advertises the id alias', async () => {
+    test('claim_task advertises id as canonical and task_id as the deprecated alias (#2902)', async () => {
       const listed = await client.listTools()
       const claim = (listed.tools as any[]).find((t) => t.name === 'claim_task')!
       const props = claim.inputSchema.properties
       expect(Object.keys(props).sort()).toEqual([
         'agent',
         'fields',
+        'id',
         'lease_ttl_min',
         'max_field_chars',
         'project',
         'task_id'
       ])
+      expect(props.task_id.description).toBe('deprecated alias of id')
     })
 
     test('update_status advertises renew and reset_attempts as booleans', async () => {

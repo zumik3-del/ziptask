@@ -47,20 +47,20 @@ const createTask = (title: string, priority?: string) => {
   return json(handleCreateTask(svc, args)).id as number
 }
 
-describe('claim_task id alias removed (task #1963)', () => {
-  test('id is now an unknown argument, nothing claimed', () => {
-    const target = createTask('Alias target', 'p3')
-    const res = handleClaimTask(svc, { agent: 'dev', id: target } as any)
-    expect(res.isError).toBe(true)
-    expect(text(res)).toBe(
-      'INVALID: unknown argument id on claim_task (accepted: agent, fields, lease_ttl_min, max_field_chars, project, task_id)'
-    )
-    expect(getTaskRow(db, target).status).toBe('queued')
+describe('claim_task by-id key: id canonical, task_id deprecated alias (#1963, #2902)', () => {
+  test('id claims exactly that task and never auto-picks', () => {
+    const bait = createTask('Auto-pick bait', 'p0')
+    const target = createTask('Canonical target', 'p3')
+
+    const res = json(handleClaimTask(svc, { agent: 'dev', id: target }))
+    expect(res.id).toBe(target)
+    expect(getTaskRow(db, bait).status).toBe('queued')
+    expect(getTaskRow(db, target).status).toBe('in_progress')
   })
 
-  test('task_id alone still claims exactly that task (canonical name unchanged)', () => {
+  test('task_id alone still claims exactly that task (deprecated alias)', () => {
     const first = createTask('Auto-pick bait', 'p0')
-    const second = createTask('Canonical target', 'p3')
+    const second = createTask('Alias target', 'p3')
 
     const res = json(handleClaimTask(svc, { agent: 'dev', task_id: second }))
     expect(res.id).toBe(second)
@@ -86,7 +86,7 @@ describe('unknown-argument rejection on claim_task (F1 #1040)', () => {
     const res = handleClaimTask(svc, { agent: 'dev', id_typo: first } as any)
     expect(res.isError).toBe(true)
     expect(text(res)).toBe(
-      'INVALID: unknown argument id_typo on claim_task (accepted: agent, fields, lease_ttl_min, max_field_chars, project, task_id)'
+      'INVALID: unknown argument id_typo on claim_task (accepted: agent, fields, id, lease_ttl_min, max_field_chars, project, task_id)'
     )
 
     const queue = text(handleListQueue(svc, {}))
@@ -100,7 +100,7 @@ describe('unknown-argument rejection on claim_task (F1 #1040)', () => {
     const res = handleClaimTask(svc, { agent: 'dev', b: 1, a: 2 } as any)
     expect(res.isError).toBe(true)
     expect(text(res)).toBe(
-      'INVALID: unknown arguments a, b on claim_task (accepted: agent, fields, lease_ttl_min, max_field_chars, project, task_id)'
+      'INVALID: unknown arguments a, b on claim_task (accepted: agent, fields, id, lease_ttl_min, max_field_chars, project, task_id)'
     )
     expect(getTaskRow(db, id).status).toBe('queued')
   })
@@ -110,7 +110,7 @@ describe('unknown-argument rejection on claim_task (F1 #1040)', () => {
     const first = text(handleClaimTask(svc, { agent: 'dev', zebra: 1, alpha: 2, mike: 3 } as any))
     const second = text(handleClaimTask(svc, { agent: 'dev', mike: 3, zebra: 1, alpha: 2 } as any))
     expect(first).toBe(
-      'INVALID: unknown arguments alpha, mike, zebra on claim_task (accepted: agent, fields, lease_ttl_min, max_field_chars, project, task_id)'
+      'INVALID: unknown arguments alpha, mike, zebra on claim_task (accepted: agent, fields, id, lease_ttl_min, max_field_chars, project, task_id)'
     )
     expect(second).toBe(first)
   })
@@ -120,7 +120,7 @@ describe('unknown-argument rejection on claim_task (F1 #1040)', () => {
     const res = handleClaimTask(svc, { agent: 'dev', task_id: id, id_typo: 1 } as any)
     expect(res.isError).toBe(true)
     expect(text(res)).toBe(
-      'INVALID: unknown argument id_typo on claim_task (accepted: agent, fields, lease_ttl_min, max_field_chars, project, task_id)'
+      'INVALID: unknown argument id_typo on claim_task (accepted: agent, fields, id, lease_ttl_min, max_field_chars, project, task_id)'
     )
     expect(getTaskRow(db, id).status).toBe('queued')
   })
@@ -345,7 +345,7 @@ describe('renew / reset_attempts argument contract (F2 #1065 + F3 #1066)', () =>
     const id = createTask('Untouched', 'p0')
     const res = handleClaimTask(svc, { agent: 'dev', task_id: id, renew: true } as any)
     expect(text(res)).toBe(
-      'INVALID: unknown argument renew on claim_task (accepted: agent, fields, lease_ttl_min, max_field_chars, project, task_id)'
+      'INVALID: unknown argument renew on claim_task (accepted: agent, fields, id, lease_ttl_min, max_field_chars, project, task_id)'
     )
     expect(getTaskRow(db, id).status).toBe('queued')
     expect(getTaskRow(db, id).lease_expires_at).toBeNull()
