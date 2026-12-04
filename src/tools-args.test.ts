@@ -451,7 +451,7 @@ describe('the single unknown-argument guard (#2763)', () => {
       update_project: () => ({ project: 'test', folder_path: '/tmp/opencode/renamed' }),
       update_status: () => {
         const id = createTask('Known update_status')
-        handleClaimTask(svc, { agent: 'dev', task_id: id })
+        handleClaimTask(svc, { agent: 'dev', id })
         return { id, agent: 'dev', status: 'review' }
       },
       update_task: () => ({ id: createTask('Known update_task'), agent: 'dev', title: 'Renamed' })
