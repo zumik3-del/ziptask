@@ -20,22 +20,35 @@ export function createsCycle(
   taskId: number,
   dependsOn: number[]
 ): boolean {
+  return createsCycleBatched((ids) => new Map(ids.map((id) => [id, depsOf(id)])), taskId, dependsOn)
+}
+
+export function createsCycleBatched(
+  depsOfMany: (ids: number[]) => Map<number, string | null>,
+  taskId: number,
+  dependsOn: number[]
+): boolean {
   if (dependsOn.length === 0) return false
   const visited = new Set<number>()
-  const stack = [...dependsOn]
+  let frontier = [...new Set(dependsOn)]
 
-  while (stack.length > 0) {
-    const current = stack.pop()!
-    if (current === taskId) return true
-    if (visited.has(current)) continue
-    visited.add(current)
-
-    const raw = depsOf(current)
-    if (!raw) continue
-    const deps = parseDeps(raw)
-    for (const dep of deps) {
-      if (!visited.has(dep)) stack.push(dep)
+  while (frontier.length > 0) {
+    const level: number[] = []
+    for (const id of frontier) {
+      if (id === taskId) return true
+      if (visited.has(id)) continue
+      visited.add(id)
+      level.push(id)
     }
+    if (level.length === 0) return false
+    const raw = depsOfMany(level)
+    const next: number[] = []
+    for (const id of level) {
+      for (const dep of parseDeps(raw.get(id) ?? '')) {
+        if (!visited.has(dep)) next.push(dep)
+      }
+    }
+    frontier = next
   }
   return false
 }

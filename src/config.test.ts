@@ -2,6 +2,13 @@ import { describe, test, expect, beforeEach, afterEach, spyOn } from 'bun:test'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadSettings, parseCliArgs, DEFAULTS, setNested, type Settings } from './config'
+import {
+  normalizeAllowedHosts,
+  normalizeAllowedOrigins,
+  nonLoopbackBindRefusal,
+  resolveAllowedHosts,
+  resolveAllowedOrigins
+} from './config'
 import { createLogger } from './logger'
 import { TaskService } from './core/service'
 import { taskStoreStubs } from './test-context'
@@ -35,6 +42,7 @@ describe('loadSettings defaults', () => {
     const s = loadSettings({ env: {}, argv: ['node'] })
     expect(s).toEqual({
       dbPath: DEFAULTS.dbPath,
+      sqlite: { ...DEFAULTS.sqlite },
       host: DEFAULTS.host,
       port: DEFAULTS.port,
       leaseTtlMin: DEFAULTS.leaseTtlMin,
@@ -721,6 +729,111 @@ describe('leaseTtlMin cap', () => {
   })
 })
 
+describe('port bound', () => {
+  const messageOf = (fn: () => unknown): string => {
+    try {
+      fn()
+      return ''
+    } catch (e) {
+      return (e as Error).message
+    }
+  }
+
+  test('0 and 65535 in settings.json are accepted', () => {
+    for (const port of [0, 65535]) {
+      const settingsPath = writeSettingsJson(testDir, { port })
+      expect(loadSettings({ path: settingsPath, env: {}, argv: [] }).port).toBe(port)
+    }
+  })
+
+  test('a settings.json port above 65535 fails validation and names the key', () => {
+    for (const port of [65536, 70000]) {
+      const settingsPath = writeSettingsJson(testDir, { port })
+      const message = messageOf(() => loadSettings({ path: settingsPath, env: {}, argv: [] }))
+      expect(message).toContain('Invalid settings.json')
+      expect(message).toContain('port')
+      expect(message).toContain('<=65535')
+    }
+  })
+
+  test('0 and 65535 from ZIPTASK_PORT are accepted', () => {
+    for (const port of ['0', '65535']) {
+      expect(loadSettings({ env: { ZIPTASK_PORT: port }, argv: [] }).port).toBe(Number(port))
+    }
+  })
+
+  test('a ZIPTASK_PORT above 65535 aborts in the documented env format', () => {
+    for (const port of ['65536', '70000']) {
+      expect(() => loadSettings({ env: { ZIPTASK_PORT: port }, argv: [] })).toThrow(
+        /^Invalid configuration after env overrides: port: Too big: expected number to be <=65535$/
+      )
+    }
+  })
+
+  test('the env bound applies on top of a valid settings.json port', () => {
+    const settingsPath = writeSettingsJson(testDir, { port: 3005 })
+    expect(
+      loadSettings({ path: settingsPath, env: { ZIPTASK_PORT: '65535' }, argv: [] }).port
+    ).toBe(65535)
+    expect(() =>
+      loadSettings({ path: settingsPath, env: { ZIPTASK_PORT: '65536' }, argv: [] })
+    ).toThrow(/^Invalid configuration after env overrides: port: /)
+  })
+})
+
+describe('sqlite.synchronous', () => {
+  test('defaults to FULL', () => {
+    expect(loadSettings({ env: {}, argv: [] }).sqlite.synchronous).toBe('FULL')
+  })
+
+  test('settings.json resolves sqlite.synchronous', () => {
+    const settingsPath = writeSettingsJson(testDir, { sqlite: { synchronous: 'NORMAL' } })
+    expect(loadSettings({ path: settingsPath, env: {}, argv: [] }).sqlite.synchronous).toBe(
+      'NORMAL'
+    )
+  })
+
+  test('ZIPTASK_SQLITE_SYNCHRONOUS resolves both modes', () => {
+    expect(
+      loadSettings({ env: { ZIPTASK_SQLITE_SYNCHRONOUS: 'NORMAL' }, argv: [] }).sqlite.synchronous
+    ).toBe('NORMAL')
+    expect(
+      loadSettings({ env: { ZIPTASK_SQLITE_SYNCHRONOUS: 'FULL' }, argv: [] }).sqlite.synchronous
+    ).toBe('FULL')
+  })
+
+  test('the env var overrides settings.json', () => {
+    const settingsPath = writeSettingsJson(testDir, { sqlite: { synchronous: 'FULL' } })
+    expect(
+      loadSettings({
+        path: settingsPath,
+        env: { ZIPTASK_SQLITE_SYNCHRONOUS: 'NORMAL' },
+        argv: []
+      }).sqlite.synchronous
+    ).toBe('NORMAL')
+  })
+
+  test('an invalid settings.json value is refused and names the key', () => {
+    const settingsPath = writeSettingsJson(testDir, { sqlite: { synchronous: 'TURBO' } })
+    const message = (() => {
+      try {
+        loadSettings({ path: settingsPath, env: {}, argv: [] })
+        return ''
+      } catch (e) {
+        return (e as Error).message
+      }
+    })()
+    expect(message).toContain('Invalid settings.json')
+    expect(message).toContain('synchronous')
+  })
+
+  test('an invalid env value aborts naming the key', () => {
+    expect(() => loadSettings({ env: { ZIPTASK_SQLITE_SYNCHRONOUS: 'TURBO' }, argv: [] })).toThrow(
+      /Invalid configuration after env overrides: sqlite\.synchronous: /
+    )
+  })
+})
+
 describe('maxAttempts flow', () => {
   test('loadSettings returns configured maxAttempts from settings.json', () => {
     const settingsPath = writeSettingsJson(testDir, { maxAttempts: 7 })
@@ -815,5 +928,332 @@ describe('setNested', () => {
     setNested(obj, '', 1)
     expect(obj).toEqual({})
     expect(Object.getPrototypeOf(obj)).toBe(Object.prototype)
+  })
+})
+
+describe('HTTP host and origin settings (#2738)', () => {
+  test('loadSettings defaults the three new keys to an empty allowlist and no opt-in', () => {
+    expect(DEFAULTS.http.allowedHosts).toEqual([])
+    expect(DEFAULTS.http.allowedOrigins).toEqual([])
+    expect(DEFAULTS.http.allowNonLoopbackBind).toBe(false)
+
+    const s = loadSettings({ env: {}, argv: [] })
+    expect(s.http.allowedHosts).toEqual([])
+    expect(s.http.allowedOrigins).toEqual([])
+    expect(s.http.allowNonLoopbackBind).toBe(false)
+  })
+
+  test('settings.json accepts the three keys and normalizes both lists', () => {
+    const settingsPath = writeSettingsJson(testDir, {
+      http: {
+        allowedHosts: [' Example.Example:443 ', '*', ''],
+        allowedOrigins: ['https://App.Example.com:8443'],
+        allowNonLoopbackBind: true
+      }
+    })
+    const s = loadSettings({ path: settingsPath, env: {}, argv: [] })
+    expect(s.http.allowedHosts).toEqual(['example.example'])
+    expect(s.http.allowedOrigins).toEqual(['app.example.com'])
+    expect(s.http.allowNonLoopbackBind).toBe(true)
+  })
+
+  test('settings.json refuses a non-array allowlist and a non-boolean opt-in', () => {
+    expect(() =>
+      loadSettings({
+        path: writeSettingsJson(testDir, { http: { allowedHosts: 'example.com' } }),
+        env: {},
+        argv: []
+      })
+    ).toThrow(/Invalid settings\.json/)
+    expect(() =>
+      loadSettings({
+        path: writeSettingsJson(testDir, { http: { allowNonLoopbackBind: 'true' } }),
+        env: {},
+        argv: []
+      })
+    ).toThrow(/Invalid settings\.json/)
+  })
+
+  test('the list env vars split on commas, trim, lowercase, strip ports and drop empty and duplicate segments', () => {
+    const s = loadSettings({
+      env: { ZIPTASK_HTTP_ALLOWED_HOSTS: ' 192.168.1.93, Example.Example:443 ,, 192.168.1.93 , ' },
+      argv: []
+    })
+    expect(s.http.allowedHosts).toEqual(['192.168.1.93', 'example.example'])
+  })
+
+  test('origin entries keep an extension scheme wildcard and drop unusable wildcards', () => {
+    const s = loadSettings({
+      env: {
+        ZIPTASK_HTTP_ALLOWED_ORIGINS:
+          'https://App.Example.com:8443, moz-extension://*, http://*, https://*, *'
+      },
+      argv: []
+    })
+    expect(s.http.allowedOrigins).toEqual(['app.example.com', 'moz-extension://*'])
+  })
+
+  test('an empty list value yields the empty list and emits no warning', () => {
+    const warnings: string[] = []
+    const s = loadSettings({
+      env: { ZIPTASK_HTTP_ALLOWED_HOSTS: '', ZIPTASK_HTTP_ALLOWED_ORIGINS: ' , ' },
+      argv: [],
+      warn: (message) => warnings.push(message)
+    })
+    expect(s.http.allowedHosts).toEqual([])
+    expect(s.http.allowedOrigins).toEqual([])
+    expect(warnings).toEqual([])
+  })
+
+  test('ZIPTASK_HTTP_ALLOW_NON_LOOPBACK_BIND follows the strict boolean rules', () => {
+    expect(
+      loadSettings({ env: { ZIPTASK_HTTP_ALLOW_NON_LOOPBACK_BIND: 'TRUE' }, argv: [] }).http
+        .allowNonLoopbackBind
+    ).toBe(true)
+    expect(
+      loadSettings({ env: { ZIPTASK_HTTP_ALLOW_NON_LOOPBACK_BIND: 'false' }, argv: [] }).http
+        .allowNonLoopbackBind
+    ).toBe(false)
+
+    const warnings: string[] = []
+    const invalid = loadSettings({
+      env: { ZIPTASK_HTTP_ALLOW_NON_LOOPBACK_BIND: '1' },
+      argv: [],
+      warn: (message) => warnings.push(message)
+    })
+    expect(invalid.http.allowNonLoopbackBind).toBe(false)
+    expect(warnings).toEqual(['ignoring invalid ZIPTASK_HTTP_ALLOW_NON_LOOPBACK_BIND value'])
+  })
+})
+
+describe('host and origin allowlist resolution (#2738)', () => {
+  test('the loopback set is always present and cannot be removed', () => {
+    expect(resolveAllowedHosts([])).toEqual(['localhost', '127.0.0.1', '[::1]'])
+    expect(resolveAllowedHosts(['example.com'])).toEqual([
+      'localhost',
+      '127.0.0.1',
+      '[::1]',
+      'example.com'
+    ])
+    expect(resolveAllowedOrigins([])).toEqual(['localhost', '127.0.0.1', '[::1]'])
+    expect(resolveAllowedOrigins(['app.example.com'])).toEqual([
+      'localhost',
+      '127.0.0.1',
+      '[::1]',
+      'app.example.com'
+    ])
+  })
+
+  test('entries are port-agnostic and IPv6 entries keep their brackets', () => {
+    expect(normalizeAllowedHosts(['Example.COM:443', '[::1]:8080', '127.0.0.1'])).toEqual([
+      'example.com',
+      '[::1]',
+      '127.0.0.1'
+    ])
+    expect(normalizeAllowedOrigins(['https://App.Example.com:8443', 'localhost:5173'])).toEqual([
+      'app.example.com',
+      'localhost'
+    ])
+  })
+
+  test('a wildcard entry never reaches the allowlist', () => {
+    expect(normalizeAllowedHosts(['*'])).toEqual([])
+    expect(normalizeAllowedOrigins(['*', 'http://*', 'https://*'])).toEqual([])
+    expect(resolveAllowedOrigins(['moz-extension://*'])).toContain('moz-extension://*')
+  })
+})
+
+describe('bind refusal hint and unusable allowlist entries (#2767)', () => {
+  const REFUSAL_PREFIX = 'refusing to bind non-loopback host'
+
+  test('a concrete non-loopback host is still refused with itself as the example entry', () => {
+    const message = nonLoopbackBindRefusal('10.0.0.5', [], false)
+    expect(message).toContain(REFUSAL_PREFIX)
+    expect(message).toContain('set http.allowedHosts (e.g. ["10.0.0.5"])')
+  })
+
+  test('a wildcard bind is refused without pointing at the wildcard as an allowed host', () => {
+    for (const host of ['0.0.0.0', '::', '[::]']) {
+      const message = nonLoopbackBindRefusal(host, [], false) ?? ''
+      expect(message).toContain(`${REFUSAL_PREFIX} '${host}'`)
+      expect(message).toContain('client-facing hostnames')
+      expect(message).not.toContain(`["${host}"]`)
+      expect(message).not.toContain('e.g.')
+      expect(message).toContain('http.allowNonLoopbackBind: true')
+    }
+  })
+
+  test('the wildcard case is decided by the bound address, not by its spelling', () => {
+    expect(nonLoopbackBindRefusal(' 0.0.0.0 ', [], false)).not.toContain('e.g.')
+    expect(nonLoopbackBindRefusal('0:0:0:0:0:0:0:0', [], false)).not.toContain('e.g.')
+    expect(nonLoopbackBindRefusal('0.0.0.1', [], false)).toContain('e.g. ["0.0.0.1"]')
+  })
+
+  test('a settings.json host entry with a scheme or path is dropped and reported', () => {
+    const warnings: Array<{ message: string; fields: Record<string, unknown> }> = []
+    const settingsPath = writeSettingsJson(testDir, {
+      http: {
+        allowedHosts: ['http://example.com', 'app.example.com', 'https://example.com/#/app']
+      }
+    })
+    const s = loadSettings({
+      path: settingsPath,
+      env: {},
+      argv: [],
+      warn: (message, fields) => warnings.push({ message, fields })
+    })
+    expect(s.http.allowedHosts).toEqual(['app.example.com'])
+    expect(warnings).toEqual([
+      {
+        message: 'ignoring unusable http.allowedHosts entry',
+        fields: { value: 'http://example.com' }
+      },
+      {
+        message: 'ignoring unusable http.allowedHosts entry',
+        fields: { value: 'https://example.com/#/app' }
+      }
+    ])
+  })
+
+  test('the same host entries are dropped and reported from the env variable', () => {
+    const warnings: Array<{ message: string; fields: Record<string, unknown> }> = []
+    const s = loadSettings({
+      env: {
+        ZIPTASK_HTTP_ALLOWED_HOSTS: 'http://example.com, app.example.com, https://example.com/#/app'
+      },
+      argv: [],
+      warn: (message, fields) => warnings.push({ message, fields })
+    })
+    expect(s.http.allowedHosts).toEqual(['app.example.com'])
+    expect(warnings).toEqual([
+      {
+        message: 'ignoring unusable http.allowedHosts entry',
+        fields: { value: 'http://example.com' }
+      },
+      {
+        message: 'ignoring unusable http.allowedHosts entry',
+        fields: { value: 'https://example.com/#/app' }
+      }
+    ])
+  })
+
+  test('a settings.json origin entry with a path is dropped and reported', () => {
+    const warnings: Array<{ message: string; fields: Record<string, unknown> }> = []
+    const settingsPath = writeSettingsJson(testDir, {
+      http: {
+        allowedOrigins: ['https://example.com/app', 'https://app.example.com', 'localhost:5173']
+      }
+    })
+    const s = loadSettings({
+      path: settingsPath,
+      env: {},
+      argv: [],
+      warn: (message, fields) => warnings.push({ message, fields })
+    })
+    expect(s.http.allowedOrigins).toEqual(['app.example.com', 'localhost'])
+    expect(warnings).toEqual([
+      {
+        message: 'ignoring unusable http.allowedOrigins entry',
+        fields: { value: 'https://example.com/app' }
+      }
+    ])
+  })
+
+  test('a path origin entry from the env variable is dropped and reported too', () => {
+    const warnings: Array<{ message: string; fields: Record<string, unknown> }> = []
+    const s = loadSettings({
+      env: {
+        ZIPTASK_HTTP_ALLOWED_ORIGINS:
+          'https://example.com/app,https://app.example.com,moz-extension://*'
+      },
+      argv: [],
+      warn: (message, fields) => warnings.push({ message, fields })
+    })
+    expect(s.http.allowedOrigins).toEqual(['app.example.com', 'moz-extension://*'])
+    expect(warnings).toEqual([
+      {
+        message: 'ignoring unusable http.allowedOrigins entry',
+        fields: { value: 'https://example.com/app' }
+      }
+    ])
+  })
+
+  test('an origin fragment is not a path, so it normalizes to its host without a warning', () => {
+    const warnings: string[] = []
+    const s = loadSettings({
+      env: { ZIPTASK_HTTP_ALLOWED_ORIGINS: 'https://example.com/#/app' },
+      argv: [],
+      warn: (message) => warnings.push(message)
+    })
+    expect(s.http.allowedOrigins).toEqual(['example.com'])
+    expect(warnings).toEqual([])
+  })
+
+  test('usable entries, the loopback union and the wildcard are unaffected and unwarned', () => {
+    const warnings: string[] = []
+    const settingsPath = writeSettingsJson(testDir, {
+      http: { allowedHosts: [' Example.COM:443 ', '*', ''], allowedOrigins: ['http://example.com'] }
+    })
+    const s = loadSettings({
+      path: settingsPath,
+      env: {},
+      argv: [],
+      warn: (message) => warnings.push(message)
+    })
+    expect(s.http.allowedHosts).toEqual(['example.com'])
+    expect(s.http.allowedOrigins).toEqual(['example.com'])
+    expect(resolveAllowedHosts(s.http.allowedHosts)).toEqual([
+      'localhost',
+      '127.0.0.1',
+      '[::1]',
+      'example.com'
+    ])
+    expect(warnings).toEqual([])
+  })
+
+  test('a dropped entry no longer lifts the bind refusal, a surviving one does', () => {
+    const settingsPath = writeSettingsJson(testDir, {
+      http: { allowedHosts: ['http://example.com'] }
+    })
+    const dropped = loadSettings({ path: settingsPath, env: {}, argv: [] })
+    expect(dropped.http.allowedHosts).toEqual([])
+    expect(nonLoopbackBindRefusal('0.0.0.0', dropped.http.allowedHosts, false)).toContain(
+      REFUSAL_PREFIX
+    )
+
+    const survivor = loadSettings({
+      env: { ZIPTASK_HTTP_ALLOWED_HOSTS: 'app.example.com' },
+      argv: []
+    })
+    expect(nonLoopbackBindRefusal('0.0.0.0', survivor.http.allowedHosts, false)).toBeNull()
+  })
+})
+
+describe('non-loopback bind refusal (#2738)', () => {
+  test('every loopback spelling is accepted without a list or an opt-in', () => {
+    for (const host of ['127.0.0.1', 'localhost', '::1', '[::1]', ' LOCALHOST ']) {
+      expect(nonLoopbackBindRefusal(host, [], false)).toBeNull()
+    }
+  })
+
+  test('a non-loopback host is refused with the key, the bound host and an example', () => {
+    const message = nonLoopbackBindRefusal('10.0.0.5', [], false)
+    expect(message).toContain("refusing to bind non-loopback host '10.0.0.5'")
+    expect(message).toContain('http.allowedHosts')
+    expect(message).toContain('["10.0.0.5"]')
+    expect(message).toContain('http.allowNonLoopbackBind: true')
+    expect(message).toContain('ZIPTASK_HTTP_ALLOWED_HOSTS')
+    expect(message).toContain('ZIPTASK_HTTP_ALLOW_NON_LOOPBACK_BIND')
+  })
+
+  test('an explicit allowlist entry or the opt-in lifts the refusal', () => {
+    expect(nonLoopbackBindRefusal('0.0.0.0', ['ziptask.example'], false)).toBeNull()
+    expect(nonLoopbackBindRefusal('0.0.0.0', [], true)).toBeNull()
+    expect(nonLoopbackBindRefusal('10.0.0.5', ['10.0.0.5'], false)).toBeNull()
+  })
+
+  test('a wildcard-only or empty allowlist does not lift the refusal', () => {
+    expect(nonLoopbackBindRefusal('0.0.0.0', ['*'], false)).toContain('refusing to bind')
+    expect(nonLoopbackBindRefusal('0.0.0.0', ['', '  '], false)).toContain('refusing to bind')
   })
 })

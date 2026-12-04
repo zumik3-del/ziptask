@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { localhostAllowedHostnames, localhostAllowedOrigins } from '@modelcontextprotocol/server'
 import { z } from 'zod/v4'
 import {
   DEFAULT_DB_PATH,
@@ -21,18 +22,26 @@ import {
   LOG_LEVELS
 } from './defaults'
 import { normalizePriority, MAX_LEASE_TTL_MIN } from './core/tasks'
+import { DEFAULT_SQLITE_SYNCHRONOUS, SQLITE_SYNCHRONOUS_MODES } from './db/db'
 import { PRIORITY_INPUT } from './priority-input'
 import type { LogFields } from './logger'
 
 export const DEFAULTS = Object.freeze({
   dbPath: DEFAULT_DB_PATH,
+  sqlite: { synchronous: DEFAULT_SQLITE_SYNCHRONOUS },
   host: DEFAULT_HOST,
   port: DEFAULT_PORT,
   leaseTtlMin: DEFAULT_LEASE_TTL_MIN,
   maxAttempts: DEFAULT_MAX_ATTEMPTS,
   reapCooldownSec: DEFAULT_REAP_COOLDOWN_SEC,
   autoClaimCeiling: DEFAULT_AUTO_CLAIM_CEILING,
-  http: { maxSessions: DEFAULT_HTTP_MAX_SESSIONS, sessionTtlMs: DEFAULT_HTTP_SESSION_TTL_MS },
+  http: {
+    maxSessions: DEFAULT_HTTP_MAX_SESSIONS,
+    sessionTtlMs: DEFAULT_HTTP_SESSION_TTL_MS,
+    allowedHosts: [] as string[],
+    allowedOrigins: [] as string[],
+    allowNonLoopbackBind: false
+  },
   defaults: {
     priority: DEFAULT_PRIORITY,
     reporter: DEFAULT_REPORTER,
@@ -50,15 +59,21 @@ function partialGroup<T extends z.ZodRawShape>(shape: T): z.ZodObject<z.ZodRawSh
 
 const LEAF = {
   dbPath: z.string(),
+  sqlite: {
+    synchronous: z.enum(SQLITE_SYNCHRONOUS_MODES)
+  },
   host: z.string(),
-  port: z.number().int().nonnegative(),
+  port: z.number().int().nonnegative().max(65535),
   leaseTtlMin: z.number().int().positive().max(MAX_LEASE_TTL_MIN),
   maxAttempts: z.number().int().positive(),
   reapCooldownSec: z.number().int().positive(),
   autoClaimCeiling: z.number().int().positive(),
   http: {
     maxSessions: z.number().int().positive(),
-    sessionTtlMs: z.number().int().positive()
+    sessionTtlMs: z.number().int().positive(),
+    allowedHosts: z.array(z.string()),
+    allowedOrigins: z.array(z.string()),
+    allowNonLoopbackBind: z.boolean()
   },
   defaults: {
     reporter: z.string(),
@@ -73,6 +88,7 @@ const { auditLog, ...leaves } = LEAF
 
 const boundaries = {
   ...leaves,
+  sqlite: partialGroup(LEAF.sqlite),
   http: partialGroup(LEAF.http),
   defaults: partialGroup({
     priority: PRIORITY_INPUT.optional().transform((value) => normalizePriority(value) ?? undefined),
@@ -90,7 +106,12 @@ const SettingsSchema = z
 
 const CompleteSettingsSchema = z.object({
   ...leaves,
-  http: z.object(LEAF.http),
+  sqlite: z.object(LEAF.sqlite),
+  http: z.object({
+    ...LEAF.http,
+    allowedHosts: z.array(z.string()).transform(normalizeAllowedHosts),
+    allowedOrigins: z.array(z.string()).transform(normalizeAllowedOrigins)
+  }),
   defaults: z.object({
     priority: PRIORITY_INPUT.transform((value) => normalizePriority(value) ?? DEFAULT_PRIORITY),
     ...LEAF.defaults
@@ -101,7 +122,7 @@ const CompleteSettingsSchema = z.object({
 
 export type Settings = z.infer<typeof CompleteSettingsSchema>
 
-export type EnvType = 'string' | 'int' | 'bool'
+export type EnvType = 'string' | 'int' | 'bool' | 'list'
 
 export type EnvMapping = {
   env: string
@@ -111,6 +132,7 @@ export type EnvMapping = {
 
 export const ENV_MAPPINGS: EnvMapping[] = [
   { env: 'ZIPTASK_DB', path: 'dbPath', type: 'string' },
+  { env: 'ZIPTASK_SQLITE_SYNCHRONOUS', path: 'sqlite.synchronous', type: 'string' },
   { env: 'ZIPTASK_HOST', path: 'host', type: 'string' },
   { env: 'ZIPTASK_PORT', path: 'port', type: 'int' },
   { env: 'ZIPTASK_LEASE_TTL_MIN', path: 'leaseTtlMin', type: 'int' },
@@ -119,6 +141,13 @@ export const ENV_MAPPINGS: EnvMapping[] = [
   { env: 'ZIPTASK_AUTO_CLAIM_CEILING', path: 'autoClaimCeiling', type: 'int' },
   { env: 'ZIPTASK_HTTP_MAX_SESSIONS', path: 'http.maxSessions', type: 'int' },
   { env: 'ZIPTASK_HTTP_SESSION_TTL_MS', path: 'http.sessionTtlMs', type: 'int' },
+  { env: 'ZIPTASK_HTTP_ALLOWED_HOSTS', path: 'http.allowedHosts', type: 'list' },
+  { env: 'ZIPTASK_HTTP_ALLOWED_ORIGINS', path: 'http.allowedOrigins', type: 'list' },
+  {
+    env: 'ZIPTASK_HTTP_ALLOW_NON_LOOPBACK_BIND',
+    path: 'http.allowNonLoopbackBind',
+    type: 'bool'
+  },
   { env: 'ZIPTASK_DEFAULTS_PRIORITY', path: 'defaults.priority', type: 'string' },
   { env: 'ZIPTASK_DEFAULTS_REPORTER', path: 'defaults.reporter', type: 'string' },
   { env: 'ZIPTASK_DEFAULTS_LIST_LIMIT', path: 'defaults.listLimit', type: 'int' },
@@ -130,7 +159,7 @@ export const ENV_MAPPINGS: EnvMapping[] = [
 
 const INT_VALUE_PATTERN = /^\d+$/
 
-function parseValue(raw: string, type: EnvType): string | number | boolean | undefined {
+function parseValue(raw: string, type: EnvType): string | number | boolean | string[] | undefined {
   switch (type) {
     case 'string':
       return raw
@@ -140,6 +169,11 @@ function parseValue(raw: string, type: EnvType): string | number | boolean | und
       const value = raw.toLowerCase()
       return value === 'true' ? true : value === 'false' ? false : undefined
     }
+    case 'list':
+      return raw
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0)
   }
 }
 
@@ -229,6 +263,122 @@ export function isLoopbackHost(host: string): boolean {
     normalized === 'localhost' ||
     normalized === '::1' ||
     normalized === '[::1]'
+  )
+}
+
+const SCHEME_WILDCARD = /^([a-z][a-z0-9+.-]*):\/\/\*$/
+const ENTRY_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//
+const ENTRY_PATH = /[/?#]/
+
+// An entry is unusable when its raw form cannot become an allowlist hostname: a host entry
+// carrying a scheme or path is reduced by URL parsing to a fragment of itself (e.g.
+// 'http://example.com' becomes 'http'), and a value that does not parse as an origin is kept
+// verbatim today yet a request can never match it. Both are dropped and reported instead.
+function isUnusableHostEntry(entry: string): boolean {
+  const value = entry.trim().toLowerCase()
+  if (value === '' || value === '*') return false
+  if (ENTRY_SCHEME.test(value) || ENTRY_PATH.test(value)) return true
+  try {
+    return new URL(`http://${value}`).hostname === ''
+  } catch {
+    return true
+  }
+}
+
+function isUnusableOriginEntry(entry: string): boolean {
+  const value = entry.trim().toLowerCase()
+  if (value === '' || value === '*' || SCHEME_WILDCARD.test(value)) return false
+  try {
+    const path = new URL(value.includes('://') ? value : `http://${value}`).pathname
+    return path !== '' && path !== '/'
+  } catch {
+    return true
+  }
+}
+
+function normalizeHostEntry(entry: string): string | null {
+  const value = entry.trim().toLowerCase()
+  if (value === '' || value === '*' || isUnusableHostEntry(entry)) return null
+  return new URL(`http://${value}`).hostname
+}
+
+function normalizeOriginEntry(entry: string): string | null {
+  const value = entry.trim().toLowerCase()
+  if (value === '' || value === '*') return null
+  const wildcard = SCHEME_WILDCARD.exec(value)
+  if (wildcard) {
+    return wildcard[1] === 'http' || wildcard[1] === 'https' ? null : value
+  }
+  if (isUnusableOriginEntry(entry)) return null
+  const hostname = new URL(value.includes('://') ? value : `http://${value}`).hostname
+  return hostname === '' ? null : hostname
+}
+
+function normalizeEntries(
+  entries: string[],
+  normalize: (entry: string) => string | null
+): string[] {
+  const normalized: string[] = []
+  for (const entry of entries) {
+    const value = normalize(entry)
+    if (value !== null && !normalized.includes(value)) normalized.push(value)
+  }
+  return normalized
+}
+
+export function normalizeAllowedHosts(entries: string[]): string[] {
+  return normalizeEntries(entries, normalizeHostEntry)
+}
+
+export function normalizeAllowedOrigins(entries: string[]): string[] {
+  return normalizeEntries(entries, normalizeOriginEntry)
+}
+
+export function resolveAllowedHosts(configured: string[]): string[] {
+  return normalizeEntries([...localhostAllowedHostnames(), ...configured], normalizeHostEntry)
+}
+
+export function resolveAllowedOrigins(configured: string[]): string[] {
+  return normalizeEntries([...localhostAllowedOrigins(), ...configured], normalizeOriginEntry)
+}
+
+function warnUnusableEntries(
+  raw: unknown,
+  key: string,
+  isUnusable: (entry: string) => boolean,
+  warn?: (message: string, fields: Record<string, unknown>) => void
+): void {
+  if (!warn || !Array.isArray(raw)) return
+  for (const entry of raw) {
+    if (typeof entry === 'string' && isUnusable(entry)) {
+      warn(`ignoring unusable ${key} entry`, { value: entry })
+    }
+  }
+}
+
+// A non-loopback bind is refused until the operator either lists the client-facing hostnames or
+// explicitly acknowledges that the bind does not widen the loopback-only allowlist.
+const WILDCARD_HOSTS = new Set(['0.0.0.0', '::', '[::]', '0:0:0:0:0:0:0:0'])
+
+export const BIND_REFUSAL_PREFIX = 'refusing to bind non-loopback host'
+
+function isWildcardHost(host: string): boolean {
+  return WILDCARD_HOSTS.has(host.trim().toLowerCase())
+}
+
+export function nonLoopbackBindRefusal(
+  host: string,
+  allowedHosts: string[],
+  allowNonLoopbackBind: boolean
+): string | null {
+  if (isLoopbackHost(host) || allowNonLoopbackBind) return null
+  if (normalizeAllowedHosts(allowedHosts).length > 0) return null
+  const hint = isWildcardHost(host)
+    ? 'list the client-facing hostnames in http.allowedHosts instead of the wildcard address itself'
+    : `set http.allowedHosts (e.g. ["${host}"])`
+  return (
+    `${BIND_REFUSAL_PREFIX} '${host}': ${hint} or http.allowNonLoopbackBind: true ` +
+    '(env ZIPTASK_HTTP_ALLOWED_HOSTS / ZIPTASK_HTTP_ALLOW_NON_LOOPBACK_BIND)'
   )
 }
 
@@ -332,6 +482,17 @@ export function loadSettings(opts?: {
   const validated = CompleteSettingsSchema.safeParse(merged)
   if (!validated.success) {
     throw new Error(`Invalid configuration after env overrides: ${formatIssues(validated.error)}`)
+  }
+
+  const http = (merged as Record<string, unknown>).http
+  if (isPlainObject(http)) {
+    warnUnusableEntries(http.allowedHosts, 'http.allowedHosts', isUnusableHostEntry, opts?.warn)
+    warnUnusableEntries(
+      http.allowedOrigins,
+      'http.allowedOrigins',
+      isUnusableOriginEntry,
+      opts?.warn
+    )
   }
 
   return validated.data

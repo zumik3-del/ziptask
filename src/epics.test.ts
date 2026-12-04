@@ -4,6 +4,7 @@ import { Database as SqliteDb } from 'bun:sqlite'
 import { nowIso } from './core/tasks'
 import { TaskRepo } from './db/repo'
 import { TaskService } from './core/service'
+import type { SvcResult } from './core/types'
 import { openDatabase } from './db/db'
 import { MIGRATIONS } from './db/migrations'
 import {
@@ -255,6 +256,100 @@ describe('epic terminal guard', () => {
     const epic = getTaskRow(db, epicId)
     expect(epic.status).toBe('open')
     expect(epic.is_epic).toBe(true)
+  })
+})
+
+// The epic-close race: updateStatus reads the child count in the up-front guard and then writes the
+// transition. A rival create_task can attach a child on its own connection between the two, so the
+// guard's zero is stale by the time the write opens. _applyTransition re-counts inside the IMMEDIATE
+// transaction (src/core/task-lifecycle.ts) and refuses with the guard's own CHILDREN error.
+//
+// The reproduction is the close path's transaction seam: a second connection on the same WAL file
+// commits the attach right before the transition transaction opens - after the guard count, before
+// the write. The store proxy records every nonTerminalChildCount call, so the test pins that the
+// guard read 0 and the in-transaction re-check read 1 instead of assuming the window was hit.
+describe('epic close race (#2748)', () => {
+  type TerminalOutcome = 'done' | 'failed' | 'canceled'
+
+  const auditActions = (id: number): string[] =>
+    (db.query('SELECT action FROM audit_log WHERE task_id = ? ORDER BY id').all(id) as any[]).map(
+      (r) => r.action
+    )
+
+  const raceStore = () => {
+    const raced = new TaskRepo(db)
+    const counts: number[] = []
+    const count = raced.nonTerminalChildCount.bind(raced)
+    raced.nonTerminalChildCount = (id) => {
+      const n = count(id)
+      counts.push(n)
+      return n
+    }
+    return { raced, counts }
+  }
+
+  const closeThrough = (raced: TaskRepo, id: number, status: TerminalOutcome) => {
+    const version = getTaskRow(db, id)!.version
+    return handleUpdateStatus(new TaskService(raced, { leaseTtlMin: 15, scope: 'test' }), {
+      id,
+      agent: 'dev',
+      status,
+      version
+    })
+  }
+
+  for (const status of ['done', 'failed', 'canceled'] as const) {
+    test(`a child attached after the guard count refuses the ${status} close`, () => {
+      const epicId = json(handleCreateTask(svc, { title: 'Epic', reporter: 'dev', epic: true })).id
+      const before = getTaskRow(db, epicId)!
+      const rivalDb = openDatabase((db as any).__path as string)
+      const rival = new TaskService(new TaskRepo(rivalDb), { leaseTtlMin: 15, scope: 'test' })
+      try {
+        const { raced, counts } = raceStore()
+        const transaction = raced.transaction.bind(raced)
+        let attached = 0
+        raced.transaction = <T>(fn: () => SvcResult<T>): SvcResult<T> => {
+          if (attached === 0) {
+            attached = json(
+              handleCreateTask(rival, { title: 'Late child', reporter: 'dev', epic_id: epicId })
+            ).id
+          }
+          return transaction(fn)
+        }
+
+        const res = closeThrough(raced, epicId, status)
+
+        expect(text(res)).toBe('CHILDREN: 1 sub-tasks not terminal')
+        // non-vacuity: the guard saw a childless epic, the re-check saw the rival's child
+        expect(counts).toEqual([0, 1])
+        expect(attached).not.toBe(0)
+        const after = getTaskRow(db, epicId)!
+        expect(after.status).toBe('open')
+        expect(after.version).toBe(before.version)
+        expect(after.completed_at).toBeNull()
+        expect(auditActions(epicId)).toEqual(['create', 'subtask_add'])
+        const child = getTaskRow(db, attached)!
+        expect(child.status).toBe('queued')
+        expect(child.epic_id).toBe(epicId)
+      } finally {
+        rivalDb.close()
+      }
+    })
+  }
+
+  // Control: attaching a child is what refuses the close, not the decorator. A childless epic still
+  // closes to done through the same seam; the re-check itself is pinned by the race tests above.
+  test('a childless epic still closes to done through the same seam', () => {
+    const epicId = json(handleCreateTask(svc, { title: 'Epic', reporter: 'dev', epic: true })).id
+    const { raced } = raceStore()
+
+    const out = json(closeThrough(raced, epicId, 'done'))
+
+    expect(out.status).toBe('done')
+    expect(out.version).toBe(2)
+    const after = getTaskRow(db, epicId)!
+    expect(after.status).toBe('done')
+    expect(after.completed_at).not.toBeNull()
   })
 })
 

@@ -3,15 +3,19 @@ import {
   type JSONRPCMessage,
   WebStandardStreamableHTTPServerTransport,
   createMcpHandler,
+  hostHeaderValidationResponse,
   isLegacyRequest,
-  readRequestBody
+  originValidationResponse,
+  readRequestBody,
+  validateHostHeader,
+  validateOriginHeader
 } from '@modelcontextprotocol/server'
 import type { TaskService } from './core/service'
 import { formatError } from './core/result'
 import { TASK_STATUSES, type Task, type TaskPriority, type TaskStatus } from './core/tasks'
 import type { SvcError } from './core/types'
 import { createMcpServer } from './mcp/server'
-import { isLoopbackHost } from './config'
+import { nonLoopbackBindRefusal, resolveAllowedHosts, resolveAllowedOrigins } from './config'
 import { createLogger, normalizeError, type Logger } from './logger'
 import { VERSION } from './version'
 import { SessionRegistry, type Session } from './session-registry'
@@ -28,19 +32,15 @@ export const SSE_KEEPALIVE_MS = 10_000
 export const HTTP_IDLE_TIMEOUT_SEC = 60
 export const MAX_EVENT_STORE_EVENTS = 1000
 
-export const CORS_ALLOW_ORIGIN = '*'
 export const CORS_ALLOW_METHODS = 'GET, OPTIONS'
 export const CORS_ALLOW_HEADERS = 'Content-Type'
 
-const CORS_HEADERS: Record<string, string> = {
-  'Access-Control-Allow-Origin': CORS_ALLOW_ORIGIN,
-  'Access-Control-Allow-Methods': CORS_ALLOW_METHODS,
-  'Access-Control-Allow-Headers': CORS_ALLOW_HEADERS
-}
-
-export function withCors(response: Response): Response {
+export function withCors(response: Response, origin: string | null): Response {
   const headers = new Headers(response.headers)
-  for (const [name, value] of Object.entries(CORS_HEADERS)) headers.set(name, value)
+  headers.set('Vary', 'Origin')
+  if (origin !== null) headers.set('Access-Control-Allow-Origin', origin)
+  headers.set('Access-Control-Allow-Methods', CORS_ALLOW_METHODS)
+  headers.set('Access-Control-Allow-Headers', CORS_ALLOW_HEADERS)
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -139,6 +139,9 @@ export type StartHttpOptions = {
   dbPath?: string
   maxSessions?: number
   sessionTtlMs?: number
+  allowedHosts?: string[]
+  allowedOrigins?: string[]
+  allowNonLoopbackBind?: boolean
   logger?: Logger
   onShutdown?: () => void
 }
@@ -263,7 +266,86 @@ function handleTaskView(svc: TaskService, pathname: string): Response {
   })
 }
 
-export { isLoopbackHost } from './config'
+const FORBIDDEN_INVALID_HOST = { error: 'FORBIDDEN: invalid host' }
+const FORBIDDEN_INVALID_ORIGIN = { error: 'FORBIDDEN: invalid origin' }
+const LOGGED_HEADER_VALUE_MAX = 200
+
+function truncateLoggedValue(value: string | null): string {
+  if (value === null) return ''
+  return value.length > LOGGED_HEADER_VALUE_MAX
+    ? `${value.slice(0, LOGGED_HEADER_VALUE_MAX)}…`
+    : value
+}
+
+function originOf(req: Request): string | null {
+  const origin = req.headers.get('origin')
+  return origin === null || origin === '' ? null : origin
+}
+
+const MCP_PATH = '/mcp'
+
+// Total by design: the guard this feeds runs before req.url is parsed, and the Host header it
+// validates is attacker-controlled, so a value Bun cannot serialize (an out-of-range port, say)
+// must fall through to the generic 403 body instead of throwing.
+function pathnameOf(req: Request): string {
+  try {
+    return new URL(req.url).pathname
+  } catch {
+    return ''
+  }
+}
+
+function isMcpPath(pathname: string): boolean {
+  return pathname === MCP_PATH
+}
+
+// Transport-level guard: it runs before any route reads a body or touches the session registry, so
+// a rejected request consumes neither a session slot nor a reservation. Host is checked before
+// Origin.
+function transportRejection(
+  req: Request,
+  allowedHosts: string[],
+  allowedOrigins: string[],
+  logger: Logger
+): Response | undefined {
+  const host = validateHostHeader(req.headers.get('host'), allowedHosts)
+  if (!host.ok) {
+    logger.warn('http request rejected: invalid host', {
+      host: truncateLoggedValue(req.headers.get('host'))
+    })
+    const sdkResponse = isMcpPath(pathnameOf(req))
+      ? hostHeaderValidationResponse(req, allowedHosts)
+      : undefined
+    return sdkResponse ?? Response.json(FORBIDDEN_INVALID_HOST, { status: 403 })
+  }
+  const origin = validateOriginHeader(req.headers.get('origin'), allowedOrigins)
+  if (!origin.ok) {
+    logger.warn('http request rejected: invalid origin', {
+      origin: truncateLoggedValue(req.headers.get('origin'))
+    })
+    const sdkResponse = isMcpPath(pathnameOf(req))
+      ? originValidationResponse(req, allowedOrigins)
+      : undefined
+    return sdkResponse ?? Response.json(FORBIDDEN_INVALID_ORIGIN, { status: 403 })
+  }
+  return undefined
+}
+
+const activeShutdowns = new Set<() => void>()
+let signalHandlersInstalled = false
+
+// Signal hooks are process-wide, so they are installed once and shared: every extra startHttp would
+// otherwise stack another pair of listeners that outlive the server they belong to.
+function installSignalHandlers(): void {
+  if (signalHandlersInstalled) return
+  signalHandlersInstalled = true
+  const onSignal = () => {
+    for (const shutdown of [...activeShutdowns]) shutdown()
+    process.exit(0)
+  }
+  process.on('SIGINT', onSignal)
+  process.on('SIGTERM', onSignal)
+}
 
 export function startHttp(opts: StartHttpOptions): ReturnType<typeof Bun.serve> {
   const {
@@ -273,20 +355,26 @@ export function startHttp(opts: StartHttpOptions): ReturnType<typeof Bun.serve> 
     dbPath,
     maxSessions = DEFAULT_HTTP_MAX_SESSIONS,
     sessionTtlMs = DEFAULT_HTTP_SESSION_TTL_MS,
+    allowedHosts = [],
+    allowedOrigins = [],
+    allowNonLoopbackBind = false,
     logger,
     onShutdown
   } = opts
   const svcLogger = logger ?? createLogger('http', 'off')
-  if (!isLoopbackHost(host)) {
-    svcLogger.warn('listening on non-loopback host; HTTP has no authentication by design', { host })
-  }
+  const bindRefusal = nonLoopbackBindRefusal(host, allowedHosts, allowNonLoopbackBind)
+  if (bindRefusal) throw new Error(bindRefusal)
+  const hostAllowlist = resolveAllowedHosts(allowedHosts)
+  const originAllowlist = resolveAllowedOrigins(allowedOrigins)
   const registry = new SessionRegistry({ logger: svcLogger, maxSessions, sessionTtlMs })
   const modernHandler = createMcpHandler((_ctx) => createMcpServer(svc), {
     legacy: 'reject',
     maxRequestBodySize: DEFAULT_HTTP_MAX_BODY_BYTES
   })
 
+  // Housekeeping only: an unref()ed sweeper must not keep the process alive on its own.
   const cleanup = setInterval(() => registry.sweep(), SESSION_CLEANUP_INTERVAL_MS)
+  cleanup.unref()
 
   const server = Bun.serve({
     port,
@@ -294,7 +382,11 @@ export function startHttp(opts: StartHttpOptions): ReturnType<typeof Bun.serve> 
     idleTimeout: HTTP_IDLE_TIMEOUT_SEC,
     async fetch(req) {
       try {
+        const rejected = transportRejection(req, hostAllowlist, originAllowlist, svcLogger)
+        if (rejected) return rejected
+
         const url = new URL(req.url)
+        const corsOrigin = originOf(req)
 
         if (url.pathname === '/health' && req.method === 'GET') {
           return Response.json({ ok: true, version: VERSION })
@@ -302,18 +394,18 @@ export function startHttp(opts: StartHttpOptions): ReturnType<typeof Bun.serve> 
 
         if (url.pathname.startsWith('/api/')) {
           if (req.method === 'OPTIONS') {
-            return new Response(null, { status: 204, headers: CORS_HEADERS })
+            return withCors(new Response(null, { status: 204 }), corsOrigin)
           }
           if (req.method === 'GET' && url.pathname === '/api/tasks') {
-            return withCors(handleTaskList(svc, url))
+            return withCors(handleTaskList(svc, url), corsOrigin)
           }
           if (req.method === 'GET' && url.pathname.startsWith('/api/task/')) {
-            return withCors(handleTaskView(svc, url.pathname))
+            return withCors(handleTaskView(svc, url.pathname), corsOrigin)
           }
-          return new Response('Not Found', { status: 404, headers: CORS_HEADERS })
+          return withCors(new Response('Not Found', { status: 404 }), corsOrigin)
         }
 
-        if (url.pathname !== '/mcp') {
+        if (!isMcpPath(url.pathname)) {
           return new Response('Not Found', { status: 404 })
         }
 
@@ -397,16 +489,26 @@ export function startHttp(opts: StartHttpOptions): ReturnType<typeof Bun.serve> 
     }
   })
 
+  const closeServer = server.stop.bind(server)
+
   function shutdown(): void {
+    activeShutdowns.delete(shutdown)
     clearInterval(cleanup)
     registry.closeAll()
-    server.stop(true)
+    closeServer(true)
     onShutdown?.()
-    process.exit(0)
   }
 
-  process.on('SIGINT', shutdown)
-  process.on('SIGTERM', shutdown)
+  // A direct stop must release the sweeper and the shutdown hook as well; both outlive the server
+  // object otherwise, and the shared signal handler would keep calling into a dead instance.
+  server.stop = (closeActiveConnections?: boolean) => {
+    activeShutdowns.delete(shutdown)
+    clearInterval(cleanup)
+    return closeServer(closeActiveConnections)
+  }
+
+  activeShutdowns.add(shutdown)
+  installSignalHandlers()
 
   svcLogger.info('ziptask started', {
     version: VERSION,

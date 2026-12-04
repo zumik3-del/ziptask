@@ -12,6 +12,7 @@ import {
   type TaskStatus
 } from '../core/tasks'
 import type {
+  CandidateRow,
   CommentRow,
   ChildStatusCounts,
   CreatedTask,
@@ -45,8 +46,6 @@ function bindParams(params: SqlParam[]): SQLQueryBindings[] {
 }
 
 type TaskRow = Omit<Task, 'is_epic'> & { is_epic: number; project_id: number | null }
-
-type RowWithTotal = TaskRow & { __total: number }
 
 // A body that returns `ok:false` must not commit, so it is thrown out of the bun:sqlite transaction
 // (which rolls back) and turned back into the SvcResult the caller asked for. Module-private: no
@@ -136,11 +135,11 @@ export class TaskRepo implements Store {
       conditions.push('t.project_id = ?')
       params.push(filters.projectId)
     }
-    if (filters.assignee !== undefined) {
+    if (filters.assignee) {
       conditions.push('t.assignee = ?')
       params.push(filters.assignee)
     }
-    if (filters.status !== undefined) {
+    if (filters.status) {
       conditions.push('t.status = ?')
       params.push(filters.status)
     }
@@ -158,29 +157,34 @@ export class TaskRepo implements Store {
     }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
     const limit = clampLimit(filters.limit, 0)
+    // The page goes through idx_tasks_project_created_at_id and stops at LIMIT, so only the returned
+    // rows carry their description; the total is a separate covering COUNT over the same filters.
     const rows = this.db
-      .query(
-        `SELECT *, COUNT(*) OVER() AS __total FROM (${TASK_SELECT} ${where}) ORDER BY created_at DESC, id DESC LIMIT ?`
-      )
-      .all(...bindParams([...params, limit])) as RowWithTotal[]
-    const total = rows.length > 0 ? rows[0].__total : 0
-    return { rows: rows.map(({ __total: _ignored, ...rest }) => toTask(rest as TaskRow)), total }
+      .query(`${TASK_SELECT} ${where} ORDER BY t.created_at DESC, t.id DESC LIMIT ?`)
+      .all(...bindParams([...params, limit])) as TaskRow[]
+    const total = (
+      this.db.query(`SELECT COUNT(*) AS cnt FROM tasks t ${where}`).get(...bindParams(params)) as {
+        cnt: number
+      }
+    ).cnt
+    return { rows: rows.map(toTask), total }
   }
 
-  queuedCandidates(limit: number, projectId: number, offset?: number): Task[] {
+  queuedCandidates(limit: number, projectId: number, offset?: number): CandidateRow[] {
     const n = clampLimit(limit, 0)
     const o = clampCursor(offset ?? 0, 0)
     // INDEXED BY only matches when the partial index's predicate is in the statement text: a bind
     // parameter there fails with "no query solution", so the status is interpolated from STATUS at
     // build time - and changing that constant means changing the migration's predicate too.
-    const rows = this.db
+    // The projection stays thin on purpose: a scan can cross thousands of rows, so it carries the
+    // dependency edge and the hydration key, never a task body or the project slug.
+    return this.db
       .query(
-        `SELECT t.*, p.slug AS project FROM tasks t INDEXED BY idx_tasks_queued_candidates LEFT JOIN projects p ON p.id = t.project_id WHERE t.status = '${STATUS.queued}' AND t.is_epic = 0 AND t.project_id = ?
+        `SELECT t.id, t.depends_on FROM tasks t INDEXED BY idx_tasks_queued_candidates WHERE t.status = '${STATUS.queued}' AND t.is_epic = 0 AND t.project_id = ?
        ORDER BY ${PRIORITY_ORDER_SQL}, t.created_at ASC, t.id ASC
        LIMIT ? OFFSET ?`
       )
-      .all(projectId, n, o) as TaskRow[]
-    return rows.map(toTask)
+      .all(projectId, n, o) as CandidateRow[]
   }
 
   depsOf(id: number): string | null {

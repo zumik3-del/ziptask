@@ -61,6 +61,8 @@ jobs:
 
       - name: Install Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -71,9 +73,11 @@ jobs:
         with:
           scan-type: "fs"
           scan-ref: "."
+          scanners: "vuln"
           format: "json"
           output: "trivy-deps-results.json"
           severity: "CRITICAL,HIGH"
+          exit-code: "1"
           skip-dirs: "node_modules"
 
       - name: Parse Trivy dependency results
@@ -204,3 +208,7 @@ jobs:
               });
               console.log('Created new security issue');
             }
+
+      - name: Bun audit (high and critical)
+        if: always()
+        run: bun audit --audit-level=high

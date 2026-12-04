@@ -3,6 +3,7 @@ import type { Database } from 'bun:sqlite'
 import { TaskRepo } from './db/repo'
 import { TaskService } from './core/service'
 import { ok } from './core/result'
+import type { SvcResult } from './core/types'
 import { codePointLength, nowIso, MAX_DEPENDS_ON } from './core/tasks'
 import {
   handleCreateTask,
@@ -522,5 +523,94 @@ describe('update_task: store-level SQL window predicate', () => {
     expect(changes).toBe(0)
     const after = row(id)
     expect(after.version).toBe(before.version)
+  })
+})
+
+// #2764: the cycle walk reads the dependency graph level by level, so a 100-id list costs one
+// `batchTasks` round per BFS level instead of one `depsOf` lookup per visited node. The dependency
+// existence guard runs before the transaction, so only in-transaction rounds belong to the walk.
+describe('update_task: the cycle check is batched (#2764)', () => {
+  const seedDeps = (count: number, each: number[] = []): number[] => {
+    const deps: number[] = []
+    repo.transaction(() => {
+      for (let i = 0; i < count; i++)
+        deps.push(createTaskRow({ title: `Dep ${i}`, depends_on: each }))
+      return ok(deps)
+    })
+    return deps
+  }
+
+  function countCycleWalk(): { rounds: () => number; perNode: () => number } {
+    const origBatch = repo.batchTasks.bind(repo)
+    const origDepsOf = repo.depsOf.bind(repo)
+    const origTx = repo.transaction.bind(repo)
+    let inTx = false
+    let rounds = 0
+    let perNode = 0
+    repo.transaction = <T>(fn: () => SvcResult<T>): SvcResult<T> => {
+      inTx = true
+      try {
+        return origTx(fn)
+      } finally {
+        inTx = false
+      }
+    }
+    repo.batchTasks = (ids) => {
+      if (inTx) rounds += 1
+      return origBatch(ids)
+    }
+    repo.depsOf = (id) => {
+      perNode += 1
+      return origDepsOf(id)
+    }
+    return { rounds: () => rounds, perNode: () => perNode }
+  }
+
+  test('a flat 100-dep list is one round, not one lookup per dep', () => {
+    const id = createTaskRow({ title: 'Target' })
+    const deps = seedDeps(MAX_DEPENDS_ON)
+    const walk = countCycleWalk()
+
+    const res = handleUpdateTask(svc, { id, agent: 'dev', depends_on: deps })
+    expect(res.isError).toBeUndefined()
+    expect(walk.perNode()).toBe(0)
+    expect(walk.rounds()).toBe(1)
+    expect(JSON.parse(row(id).depends_on)).toEqual(deps)
+  })
+
+  test('a two-level graph is one round per level', () => {
+    const root = createTaskRow({ title: 'Root' })
+    const id = createTaskRow({ title: 'Target' })
+    const deps = seedDeps(MAX_DEPENDS_ON, [root])
+    const walk = countCycleWalk()
+
+    const res = handleUpdateTask(svc, { id, agent: 'dev', depends_on: deps })
+    expect(res.isError).toBeUndefined()
+    expect(walk.perNode()).toBe(0)
+    expect(walk.rounds()).toBe(2)
+  })
+
+  test('a 100-dep acyclic graph keeps its verdict: accepted, no CYCLE', () => {
+    const id = createTaskRow({ title: 'Target' })
+    const deps = seedDeps(MAX_DEPENDS_ON)
+    const res = handleUpdateTask(svc, { id, agent: 'dev', depends_on: deps })
+    expect(res.isError).toBeUndefined()
+    expect(json(res).changed).toEqual(['depends_on'])
+  })
+
+  test('a cyclic graph keeps its verdict: refused in one round, nothing written', () => {
+    const a = createTaskRow({ title: 'A' })
+    const b = createTaskRow({ title: 'B', depends_on: [a] })
+    const beforeVersion = row(a).version
+    const beforeDeps = row(a).depends_on
+    const walk = countCycleWalk()
+
+    const res = handleUpdateTask(svc, { id: a, agent: 'dev', depends_on: [b] })
+    expect(res.isError).toBe(true)
+    expect(text(res)).toBe('CYCLE: dependency graph contains a cycle')
+    expect(walk.perNode()).toBe(0)
+    expect(walk.rounds()).toBe(1)
+    expect(row(a).version).toBe(beforeVersion)
+    expect(row(a).depends_on).toBe(beforeDeps)
   })
 })

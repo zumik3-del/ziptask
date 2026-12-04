@@ -134,6 +134,10 @@ export type TaskRowsPage = { rows: Task[]; total: number }
 
 export type TaskBatch = { items: Array<{ id: number; task: Readonly<Task> | null }>; total: number }
 
+// A scan projection: the dependency filter needs the edge set and the id it hydrates the task by,
+// never a description-sized column. Consumers must hydrate before handing the row out as a Task.
+export type CandidateRow = Pick<Task, 'id' | 'depends_on'>
+
 export type ExpiredLease = Pick<Task, 'id' | 'version' | 'attempts' | 'max_attempts'>
 
 export interface LeaseStore {
@@ -153,7 +157,7 @@ export interface TaskStore {
   insertTask(task: InsertTaskInput): CreatedTask
   deleteTask(id: number): void
   listTasks(filters: ListTasksFilters): TaskRowsPage
-  queuedCandidates(limit: number, projectId: number, offset?: number): Task[]
+  queuedCandidates(limit: number, projectId: number, offset?: number): CandidateRow[]
   depsOf(id: number): string | null
   statusesOf(ids: number[]): Map<number, TaskStatus>
   batchTasks(ids: number[]): Map<number, Task | null>
@@ -234,7 +238,7 @@ export type QueryStore = Pick<
   AuditStore &
   LeaseStore
 
-export type CandidateStore = Pick<TaskStore, 'queuedCandidates' | 'statusesOf'>
+export type CandidateStore = Pick<TaskStore, 'queuedCandidates' | 'statusesOf' | 'batchTasks'>
 
 export type TaskServiceStore = LifecycleStore & QueryStore & ProjectStore
 
