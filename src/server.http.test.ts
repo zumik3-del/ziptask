@@ -859,6 +859,38 @@ describe('argument contract over MCP (F1 #1040)', () => {
       expect(JSON.parse(textOf(res)).id).toBe(target)
     })
 
+    test('{id} only claims the target and never auto-picks the p0 bait', async () => {
+      const bait = getId(
+        srv.svc.createTask({ title: 'Auto-pick bait', reporter: 'dev', priority: 'p0' })
+      )
+      const target = getId(
+        srv.svc.createTask({ title: 'Explicit target', reporter: 'dev', priority: 'p3' })
+      )
+
+      const res: any = await client.callTool({
+        name: 'claim_task',
+        arguments: { agent: 'tester', id: target }
+      })
+      expect(JSON.parse(textOf(res)).id).toBe(target)
+
+      const rows = srv.db
+        .query('SELECT id, status, assignee, lease_expires_at FROM tasks WHERE id IN (?, ?)')
+        .all(bait, target) as any[]
+      const byId = new Map(rows.map((row) => [row.id, row]))
+      expect(byId.get(target)).toMatchObject({ status: 'in_progress', assignee: 'tester' })
+      expect(byId.get(bait)).toMatchObject({
+        status: 'queued',
+        assignee: null,
+        lease_expires_at: null
+      })
+
+      const queue = textOf(
+        await client.callTool({ name: 'list_queue', arguments: { project: 'test' } })
+      )
+      expect(queue).toContain(`${bait}|p0|Auto-pick bait`)
+      expect(queue).not.toContain(`${target}|`)
+    })
+
     test('the removed task_id key is an unknown argument and claims nothing', async () => {
       const bait = getId(srv.svc.createTask({ title: 'Bait', reporter: 'dev', priority: 'p0' }))
       const target = getId(
