@@ -9,7 +9,7 @@
 | `GET /api/tasks` | **Experimental** read-only task list by project (lightweight REST consumers) |
 | `GET /api/task/:id` | **Experimental** read-only task view (subagentix integration) |
 
-Every path returns `404` `Not Found` when it does not match. No endpoint authenticates — keep the listener bound to `127.0.0.1` (`ZIPTASK_HOST`/`settings.json`) and put an authenticating reverse proxy in front if it must be reachable from other hosts.
+Every path returns `404` `Not Found` when it does not match (`OPTIONS` under `/api/` is the one exception: it answers `204` for an allowed origin whatever the path, so a preflight never fails on a misrouted URL). No endpoint authenticates — keep the listener bound to `127.0.0.1` (`ZIPTASK_HOST`/`settings.json`) and put an authenticating reverse proxy in front if it must be reachable from other hosts.
 
 The two `/api/*` read endpoints are browser-facing, so their CORS headers echo the **validated** `Origin` — see [Host and Origin validation](#host-and-origin-validation); `/mcp` carries no CORS headers: it is an agent-to-server channel, not a page fetch.
 
@@ -32,7 +32,7 @@ curl -si -H 'Origin: https://evil.example' 'http://127.0.0.1:PORT/api/tasks?proj
 curl -si -H 'Origin: http://localhost:5173' 'http://127.0.0.1:PORT/api/tasks?project=p' # 200 + ACAO echo
 ```
 
-The CORS response of the browser-facing `/api/*` endpoints echoes that validated `Origin`: `Access-Control-Allow-Origin: <origin>`, `Vary: Origin`, `Allow-Methods: GET, OPTIONS`, `Allow-Headers: Content-Type` — on success, error and preflight alike. When the request carries no `Origin` there is no `Access-Control-Allow-Origin`; the header is never `*` and `Access-Control-Allow-Credentials` is never sent. An `OPTIONS` preflight for an allowed origin returns `204` with no body; a disallowed origin is the `403` above. Both allowlists are configurable ([Configuration](configuration.md#environment-variables)).
+The CORS response of the browser-facing `/api/*` endpoints echoes that validated `Origin`: `Access-Control-Allow-Origin: <origin>`, `Vary: Origin`, `Access-Control-Allow-Methods: GET, OPTIONS`, `Access-Control-Allow-Headers: Content-Type` — on success, error and preflight alike. When the request carries no `Origin` there is no `Access-Control-Allow-Origin`; the header is never `*` and `Access-Control-Allow-Credentials` is never sent. An `OPTIONS` preflight for an allowed origin returns `204` with no body; a disallowed origin is the `403` above. Both allowlists are configurable ([Configuration](configuration.md#environment-variables)).
 
 Every `/api/*` error goes through one helper (`apiError`, `src/server.ts`), which fixes both the status and the body shape: `NOT_FOUND` → `404`, any other service error code → `400`, unless the handler passes a status of its own — the unknown `project` check below is the only caller that does, and it passes `404`. The body is always `{"error":"<CODE>: <message>"}` (`formatError`, `src/core/result.ts`), the same `<CODE>: <message>` vocabulary the MCP tools return, and a code that carries no message renders as `<CODE>:`.
 

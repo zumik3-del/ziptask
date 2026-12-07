@@ -34,7 +34,9 @@ form is shown with `sudo`.
 Canonical layout: binary in `/opt/ziptask`, database **and** `settings.json` in
 `/var/lib/ziptask/`, deploy state (helpers, hooks, `app.env`) in `~/.ziptask/`.
 `/opt/ziptask/data` is a symlink to `/var/lib/ziptask` that the installer
-creates, because the shipped `dbPath` is relative.
+creates, so the built-in relative default (`./data/ziptask.db`, resolved against
+the unit's `WorkingDirectory=/opt/ziptask`) lands in the data directory; the
+seeded `settings.json` carries an absolute `dbPath` instead.
 
 `--port N` seeds a fresh `settings.json` with `port: N` and points the health
 check at it (an existing file is never rewritten); `--dir D` moves the payload,
