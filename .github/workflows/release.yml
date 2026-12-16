@@ -26,7 +26,7 @@ jobs:
 
       - name: Verify before release
         run: |
-          bunx biome check src/
+          bunx biome check src/ scripts/ deploy/
           bunx tsc --noEmit
           bun test
 
