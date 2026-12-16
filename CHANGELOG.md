@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented in the [GitHub Releases](https://github.com/zumik3-del/ziptask/releases).
 
+## v0.10.2
+
+The `deploy/app.env` checksum record is refreshed for `lib/common.sh`, and `release.yml` now runs the same full `biome check src/ scripts/ deploy/` scope as CI. Reference docs are aligned with the code and the Renovate/CodeQL workflow action pins are updated. See the [release notes](https://github.com/zumik3-del/ziptask/releases/tag/v0.10.2) for details.
+
 ## v0.10.1
 
 The task-id argument is `id` everywhere, `claim_task` included: the `task_id` spelling is removed rather than deprecated (breaking), so a stale caller is answered `INVALID: unknown argument task_id on <tool> (accepted: …)` and changes no state. The shipped MCP instructions land at 1168 tokens from 1980 (4387 characters from 7415), each dropped sentence replaced by a tool description, a schema bound or a runtime refusal, and a 4500-character guard keeps the fixed-context budget from regrowing a sentence at a time; the reference docs state the same rule. See the [release notes](https://github.com/zumik3-del/ziptask/releases/tag/v0.10.1) for details.
