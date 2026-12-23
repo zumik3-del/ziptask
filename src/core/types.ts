@@ -264,13 +264,7 @@ export type CommentRow = {
 }
 
 export type ErrorCode =
-  | 'INVALID'
-  | 'CONFLICT'
-  | 'NOT_FOUND'
-  | 'BLOCKED'
-  | 'CHILDREN'
-  | 'EMPTY'
-  | 'CYCLE'
+  'INVALID' | 'CONFLICT' | 'NOT_FOUND' | 'BLOCKED' | 'CHILDREN' | 'EMPTY' | 'CYCLE'
 
 export type SvcError = { code: ErrorCode; message: string }
 
