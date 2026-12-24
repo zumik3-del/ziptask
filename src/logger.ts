@@ -19,8 +19,7 @@ export interface Logger {
 }
 
 type LogLevelResolution =
-  | { matched: true; level: LogLevel }
-  | { matched: false; level: LogLevel; requested: string }
+  { matched: true; level: LogLevel } | { matched: false; level: LogLevel; requested: string }
 
 function resolveLogLevel(raw: string): LogLevelResolution {
   const level = matchLogLevel(raw)

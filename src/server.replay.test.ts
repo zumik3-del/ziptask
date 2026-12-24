@@ -7,10 +7,12 @@ import { startTestServer } from './test-context'
 describe('HTTP replay window', () => {
   test('rejects evicted, unknown and cross-session cursors without damaging sessions', async () => {
     const stores: InMemoryEventStore[] = []
+    const streamByStore = new Map<InMemoryEventStore, string>()
     const original = InMemoryEventStore.prototype.storeEvent
     const spy = spyOn(InMemoryEventStore.prototype, 'storeEvent').mockImplementation(
       async function (this: InMemoryEventStore, stream, message) {
         if (!stores.includes(this)) stores.push(this)
+        streamByStore.set(this, stream)
         return original.call(this, stream, message)
       }
     )
@@ -28,22 +30,28 @@ describe('HTTP replay window', () => {
       await b.listTools()
       const storeB = stores.find((s) => s !== storeA)!
       expect(storeB).toBeDefined()
-      const foreign = await storeB.storeEvent('foreign', {
+      // SDK 2.6.0 namespaces stream IDs per session before storeEvent; reuse the real
+      // prefixed stream IDs so replay maps back to a transport stream.
+      const streamA = streamByStore.get(storeA)!
+      const streamB = streamByStore.get(storeB)!
+      expect(streamA).toBeDefined()
+      expect(streamB).toBeDefined()
+      const foreign = await storeB.storeEvent(streamB, {
         jsonrpc: '2.0',
         method: 'notifications/test'
       })
-      const evicted = await storeA.storeEvent('test-stream', {
+      const evicted = await storeA.storeEvent(streamA, {
         jsonrpc: '2.0',
         method: 'notifications/test'
       })
       let retained = ''
       for (let i = 0; i < MAX_EVENT_STORE_EVENTS; i++) {
-        retained = await storeA.storeEvent('test-stream', {
+        retained = await storeA.storeEvent(streamA, {
           jsonrpc: '2.0',
           method: 'notifications/test'
         })
       }
-      await storeA.storeEvent('test-stream', { jsonrpc: '2.0', method: 'notifications/test' })
+      await storeA.storeEvent(streamA, { jsonrpc: '2.0', method: 'notifications/test' })
       const controller = new AbortController()
       const get = (session: string | undefined, cursor?: string) =>
         fetch(url, {
